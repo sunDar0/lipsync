@@ -1,0 +1,51 @@
+import { createInterface } from 'node:readline'
+
+export interface Screen { image?: string; text: string }
+
+export type FromApp =
+  | { t: 'user'; text: string; screen: Screen }
+  | { t: 'result'; id: number; text: string; image?: string; error?: boolean }
+  | { t: 'interrupt' }
+
+export type ToApp =
+  | { t: 'ready' }
+  | { t: 'busy' }
+  | { t: 'idle' }
+  | { t: 'say'; text: string }
+  | { t: 'call'; id: number; name: 'act' | 'look'; args: unknown }
+  | { t: 'error'; message: string; auth: boolean }
+
+export function send(message: ToApp): void {
+  process.stdout.write(JSON.stringify(message) + '\n')
+}
+
+export function listen(onMessage: (m: FromApp) => void): void {
+  const lines = createInterface({ input: process.stdin })
+  lines.on('line', (line) => {
+    if (!line.trim()) return
+    try {
+      onMessage(JSON.parse(line) as FromApp)
+    } catch (e) {
+      console.error('앱 메시지를 처리하지 못함:', e)
+    }
+  })
+  // 앱이 죽으면 두뇌도 함께 끝난다.
+  lines.on('close', () => process.exit(0))
+}
+
+type Result = Extract<FromApp, { t: 'result' }>
+const waiting = new Map<number, (r: Result) => void>()
+let nextId = 1
+
+export function callApp(name: 'act' | 'look', args: unknown): Promise<Result> {
+  const id = nextId++
+  return new Promise((resolve) => {
+    waiting.set(id, resolve)
+    send({ t: 'call', id, name, args })
+  })
+}
+
+export function settle(result: Result): void {
+  waiting.get(result.id)?.(result)
+  waiting.delete(result.id)
+}

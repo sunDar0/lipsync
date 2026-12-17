@@ -1,0 +1,349 @@
+import AppKit
+
+/// 모델이 보낸 단계를 실제 조작으로 바꾼다. 누르기 직전에 대상이 그대로인지 다시 확인한다.
+@MainActor
+final class Operator {
+    let eyes = Eyes()
+    let hands = Hands()
+    private let elements = Elements()
+    /// 승인 창을 띄우고 답을 기다린다.
+    var approve: (String) async -> Bool = { _ in false }
+    /// 우리 상태 바가 그 점을 가리면 비켜 준다.
+    var clearWay: (CGPoint) -> Void = { _ in }
+    /// 점검 실행에서 단계별 시간을 남긴다.
+    var trace: (String) -> Void = { _ in }
+    var onPoint: (CGPoint) -> Void = { _ in }
+    /// 그 자리 옆에 글을 띄운다.
+    var onNote: (CGPoint, String) -> Void = { _, _ in }
+    var onStep: (String) -> Void = { _ in }
+    /// 지금 보고 있는 모니터가 정해졌다.
+    var onView: (Display) -> Void = { _ in }
+    /// 사용자가 새로 말하면 올라간다. 묶음 실행을 다음 단계 전에 끊는다.
+    var voiceCount = 0
+    /// 점검용: 실제 입력은 하지 않고 검사까지만 한다.
+    var dryRun = false
+
+    private var scene = Elements.Scene()
+    private var shot: Eyes.Shot?
+    private var lastApp: NSRunningApplication?
+    private var touched: Display?
+
+    struct Report {
+        var text: String
+        var image: String?
+        var failed = false
+    }
+
+    private var front: NSRunningApplication? {
+        if let a = NSWorkspace.shared.frontmostApplication, a.processIdentifier != getpid() { lastApp = a }
+        return lastApp
+    }
+
+    private struct Window {
+        let id: Int
+        let pid: pid_t
+        let app: String
+        let title: String
+        let frame: CGRect
+    }
+
+    /// 화면에 보이는 보통 창들. 앞에 있는 것부터.
+    private func windows() -> [Window] {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return list.compactMap { w in
+            guard w[kCGWindowLayer as String] as? Int == 0, let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid != getpid(),
+                  (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.05,
+                  let b = w[kCGWindowBounds as String] as? NSDictionary, let f = CGRect(dictionaryRepresentation: b),
+                  f.width > 40, f.height > 40 else { return nil }
+            return Window(id: w[kCGWindowNumber as String] as? Int ?? 0, pid: pid, app: w[kCGWindowOwnerName as String] as? String ?? "",
+                          title: w[kCGWindowName as String] as? String ?? "", frame: f)
+        }
+    }
+
+    private func frontWindow() -> Window? {
+        let pid = front?.processIdentifier
+        return windows().first { $0.pid == pid }
+    }
+
+    /// 앞쪽 창이 있는 모니터. 창이 없으면 마우스가 있는 모니터.
+    private func frontDisplay() -> Display {
+        frontWindow().flatMap { Display.holding($0.frame) }
+            ?? CGEvent(source: nil).flatMap { Display.containing($0.location) } ?? .main
+    }
+
+    /// 새 명령이 시작될 때: 사용자가 쓰고 있는 모니터를 본다.
+    func observe() async throws -> (image: String?, text: String) { try await observe(frontDisplay()) }
+
+    func observe(_ display: Display) async throws -> (image: String?, text: String) {
+        let all = windows()
+        let active = frontWindow()
+        async let picture = eyes.shot(display)
+        if let app = front, active == nil || Display.holding(active!.frame) == display {
+            scene = await elements.read(pid: app.processIdentifier, app: app.localizedName ?? "", bundle: app.bundleIdentifier ?? "",
+                                        screen: display.bounds, window: nil)
+        } else if let top = all.first(where: { Display.holding($0.frame) == display }) {
+            let app = NSRunningApplication(processIdentifier: top.pid)
+            scene = await elements.read(pid: top.pid, app: top.app, bundle: app?.bundleIdentifier ?? "", screen: display.bounds, window: top.frame)
+        } else {
+            scene = .init()
+        }
+        let s = try await picture
+        shot = s
+        onView(display)
+        return (Eyes.jpeg(s.image), describe(scene, display, all))
+    }
+
+    func look(_ args: [String: Any]) async throws -> Report {
+        var display = shot?.display ?? frontDisplay()
+        if let n = number(args["display"]).map({ Int($0) }) {
+            guard let d = Display.all.first(where: { $0.number == n }) else { throw Failure("모니터 \(n) 은(는) 없습니다.") }
+            display = d
+        }
+        if let r = args["region"] as? [String: Any], let x = number(r["x"]), let y = number(r["y"]),
+           let w = number(r["width"]), let h = number(r["height"]) {
+            let zoom = try await eyes.shot(display, region: CGRect(x: x, y: y, width: w, height: h))
+            return Report(text: "모니터 \(display.number) 의 일부를 확대한 그림이다. 누를 때 좌표는 이 그림이 아니라 전체 그림 기준으로 적는다.", image: Eyes.jpeg(zoom.image))
+        }
+        let o = try await observe(display)
+        return Report(text: o.text, image: o.image)
+    }
+
+    func act(_ args: [String: Any]) async throws -> Report {
+        let steps = args["steps"] as? [[String: Any]] ?? []
+        let voice = voiceCount
+        let before = frontWindow()?.id
+        var view = shot?.display ?? frontDisplay()
+        touched = nil
+        var log: [String] = []
+        var failed = false
+        for (i, s) in steps.enumerated() {
+            try Task.checkCancellation()
+            if voiceCount != voice {
+                log.append("\(i + 1)번부터 실행하지 않음: 사용자가 새로 말했다. 이어서 전달되는 말을 확인한다.")
+                break
+            }
+            do {
+                let begin = Date()
+                let done = try await run(s)
+                let ran = Date()
+                // 새 창이 앞에 나왔으면 그 창의 모니터를, 아니면 방금 손댄 모니터를 본다.
+                let now = frontWindow()
+                if let now, now.id != before, let d = Display.holding(now.frame) { view = d } else if let touched { view = touched }
+                eyes.watch(now.flatMap { Display.holding($0.frame) == view ? $0.frame : nil }, on: view)
+                if i < steps.count - 1 { await eyes.settle(quiet: 0.08, first: 0.08, limit: 0.5) }
+                trace(String(format: "%@: 실행 %.2f초, 대기 %.2f초", done, ran.timeIntervalSince(begin), Date().timeIntervalSince(ran)))
+                log.append("\(i + 1). 완료 \(done)")
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                log.append("\(i + 1). 실패: \(error.localizedDescription)")
+                failed = true
+                break
+            }
+        }
+        await eyes.settle()
+        try Task.checkCancellation()
+        // 창이 늦게 뜨는 앱이 있어 한 번 더 확인한다.
+        if let now = frontWindow(), now.id != before, let d = Display.holding(now.frame) { view = d }
+        let o = try await observe(view)
+        return Report(text: log.joined(separator: "\n") + "\n\n[현재 화면]\n" + o.text, image: o.image, failed: failed)
+    }
+
+    /// 모델을 거치지 않는 즉시 스크롤.
+    func quickScroll(down: Bool) async throws {
+        let d = frontDisplay()
+        try await hands.scroll(at: center(of: d), dx: 0, dy: (down ? -1 : 1) * d.bounds.height * 0.6)
+    }
+
+    private func center(of d: Display) -> CGPoint {
+        let r = windows().first { Display.holding($0.frame) == d }?.frame.intersection(d.bounds) ?? d.bounds
+        return CGPoint(x: r.midX, y: r.midY)
+    }
+
+    // MARK: - 한 단계
+
+    private func run(_ s: [String: Any]) async throws -> String {
+        onStep(summary(s))
+        let declared = (s["risky"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        switch s["action"] as? String {
+        case "click":
+            let right = s["button"] as? String == "right"
+            var (p, label) = try await locate(s)
+            let under = await elements.hit(p)
+            let names = (under?.names ?? []) + [label, s["name"] as? String ?? ""].filter { !$0.isEmpty }
+            if let risk = declared ?? (right ? nil : Guard.click(names: names, bundle: front?.bundleIdentifier ?? "")) {
+                try await confirm(risk)
+                // 승인을 기다리는 사이 화면이 바뀌었을 수 있다.
+                p = try await locate(s).point
+            }
+            if under?.pid == getpid() { throw Failure("비서의 상태 바에 가려진 자리입니다.") }
+            touched = Display.containing(p)
+            clearWay(p)
+            onPoint(p)
+            if !dryRun { try await hands.click(p, right: right, count: Int(number(s["count"]) ?? 1)) }
+            return "click '\(label.isEmpty ? names.first ?? "이름 없음" : label)'"
+        case "point":
+            let (p, label) = try await locate(s, strict: false)
+            touched = Display.containing(p)
+            onNote(p, s["text"] as? String ?? label)
+            return "point"
+        case "type":
+            let text = s["text"] as? String ?? ""
+            let bundle = front?.bundleIdentifier ?? ""
+            if await elements.focusIsSecure() { throw Failure("비밀번호 입력란입니다. 사용자가 직접 입력해야 합니다.") }
+            if let risk = declared ?? Guard.text(text, bundle: bundle) { try await confirm(risk) }
+            if !dryRun { try await hands.type(text, softBreaks: Guard.isMessenger(bundle)) }
+            return "type \(text.count)자"
+        case "key":
+            let combo = Hands.parse(s["keys"] as? String ?? "")
+            if let risk = declared ?? Guard.key(Set(combo), bundle: front?.bundleIdentifier ?? "") { try await confirm(risk) }
+            if !dryRun { try await hands.press(combo) }
+            return "key \(combo.joined(separator: "+"))"
+        case "scroll":
+            let view = shot?.display ?? frontDisplay()
+            let p = s["target"] == nil && s["x"] == nil ? center(of: view) : try await locate(s, strict: false).point
+            touched = Display.containing(p)
+            let size = (number(s["amount"]) ?? 0.7) * view.bounds.height
+            let d = s["direction"] as? String ?? "down"
+            let (dx, dy): (CGFloat, CGFloat) = switch d {
+            case "up": (0, size)
+            case "left": (size, 0)
+            case "right": (-size, 0)
+            default: (0, -size)
+            }
+            if !dryRun { try await hands.scroll(at: p, dx: dx, dy: dy) }
+            return "scroll \(d)"
+        case "drag":
+            if let declared { try await confirm(declared) }
+            let a = try await locate(s, strict: false).point
+            guard let x = number(s["to_x"]), let y = number(s["to_y"]) else { throw Failure("drag 에 to_x, to_y 가 없습니다.") }
+            let b = try screenPoint(x, y)
+            touched = Display.containing(b)
+            clearWay(a)
+            clearWay(b)
+            if !dryRun { try await hands.drag(from: a, to: b) }
+            return "drag"
+        case "open_app":
+            return try await openApp(s["name"] as? String ?? "")
+        case "open_url":
+            let raw = s["url"] as? String ?? ""
+            guard let url = URL(string: raw.contains("://") ? raw : "https://" + raw), ["http", "https"].contains(url.scheme) else {
+                throw Failure("웹 주소만 열 수 있습니다.")
+            }
+            if !dryRun { NSWorkspace.shared.open(url) }
+            return "open_url \(url.host() ?? "")"
+        case "wait":
+            try await Task.sleep(for: .milliseconds(Int(number(s["ms"]) ?? 500)))
+            return "wait"
+        default:
+            throw Failure("모르는 동작입니다.")
+        }
+    }
+
+    private func confirm(_ what: String) async throws {
+        guard await approve(what) else { throw Failure("사용자가 승인하지 않았습니다: \(what). 다시 시도하지 않는다.") }
+        try Task.checkCancellation()
+    }
+
+    private func locate(_ s: [String: Any], strict: Bool = true) async throws -> (point: CGPoint, label: String) {
+        if let n = number(s["target"]).map({ Int($0) }) {
+            guard scene.items.indices.contains(n - 1) else { throw Failure("[\(n)] 요소가 없습니다.") }
+            let item = scene.items[n - 1]
+            guard let now = await elements.currentFrame(item) else { throw Failure("[\(n)] 요소가 사라졌거나 바뀌었습니다.") }
+            let seen = now.intersection(shot?.display.bounds ?? Display.main.bounds)
+            guard seen.width > 2, seen.height > 2 else { throw Failure("[\(n)] 요소가 화면 밖에 있습니다.") }
+            // 일부가 가려진 요소는 처음에 보이던 부분을 누른다.
+            let moved = CGPoint(x: now.midX, y: now.midY)
+            let visible = item.frame.intersection(now)
+            let p = visible.width > 4 && visible.height > 4 ? CGPoint(x: visible.midX, y: visible.midY) : moved
+            if strict, let under = await elements.hit(p), under.pid != item.pid, under.pid != getpid() {
+                throw Failure("[\(n)] 요소를 다른 창이 가리고 있습니다.")
+            }
+            return (p, item.name)
+        }
+        guard let x = number(s["x"]), let y = number(s["y"]) else { throw Failure("target 이나 x, y 가 필요합니다.") }
+        let p = try screenPoint(x, y)
+        if strict, let shot {
+            let now = try await eyes.shot(shot.display)
+            if Lens.difference(shot.image, now.image, around: CGPoint(x: x, y: y)) > 24 {
+                throw Failure("그 자리의 화면이 바뀌었습니다. 새 화면을 보고 다시 정한다.")
+            }
+        }
+        return (p, s["name"] as? String ?? "")
+    }
+
+    private func screenPoint(_ x: CGFloat, _ y: CGFloat) throws -> CGPoint {
+        let display = shot?.display ?? .main
+        let d = display.bounds, k = display.pointsPerPixel
+        let p = CGPoint(x: d.minX + x * k, y: d.minY + y * k)
+        guard d.contains(p) else { throw Failure("좌표가 모니터 \(display.number) 밖입니다.") }
+        return p
+    }
+
+    private func openApp(_ name: String) async throws -> String {
+        let key = name.lowercased().replacingOccurrences(of: " ", with: "")
+        guard !key.isEmpty else { throw Failure("앱 이름이 없습니다.") }
+        func matches(_ s: String?) -> Bool { s?.lowercased().replacingOccurrences(of: " ", with: "") == key }
+        let open = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
+        var url = open.first { matches($0.localizedName) || matches($0.bundleURL?.deletingPathExtension().lastPathComponent) }?.bundleURL
+        if url == nil {
+            let folders = ["/Applications", "/System/Applications", "/Applications/Utilities", "/System/Applications/Utilities",
+                           NSHomeDirectory() + "/Applications", "/System/Library/CoreServices"]
+            let apps = folders.flatMap { f in
+                ((try? FileManager.default.contentsOfDirectory(atPath: f)) ?? []).filter { $0.hasSuffix(".app") }.map { URL(filePath: f).appending(path: $0) }
+            }
+            url = apps.first { matches($0.deletingPathExtension().lastPathComponent) || matches(FileManager.default.displayName(atPath: $0.path)) }
+        }
+        guard let url else { throw Failure("'\(name)' 앱을 찾지 못했습니다.") }
+        if dryRun { return "open_app \(url.lastPathComponent)" }
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        let app = try await NSWorkspace.shared.openApplication(at: url, configuration: config)
+        for _ in 0..<60 where NSWorkspace.shared.frontmostApplication?.processIdentifier != app.processIdentifier {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        return "open_app \(app.localizedName ?? name)"
+    }
+
+    /// 상태 바에 보여 줄 진행 상황.
+    private func summary(_ s: [String: Any]) -> String {
+        let item = number(s["target"]).map { Int($0) - 1 }.flatMap { scene.items.indices.contains($0) ? scene.items[$0].name : nil }
+        let what = [item, s["name"] as? String].compactMap { $0 }.first { !$0.isEmpty } ?? ""
+        return switch s["action"] as? String {
+        case "click": "누르는 중 \(what)"
+        case "point": "알려 주는 중 \(what)"
+        case "type": "입력하는 중 \((s["text"] as? String ?? "").prefix(30))"
+        case "key": "단축키 \(s["keys"] as? String ?? "")"
+        case "scroll": "스크롤하는 중"
+        case "drag": "끌어 옮기는 중"
+        case "open_app": "여는 중 \(what)"
+        case "open_url": "여는 중 \(s["url"] as? String ?? "")"
+        default: "기다리는 중"
+        }
+    }
+
+    private func describe(_ scene: Elements.Scene, _ display: Display, _ all: [Window]) -> String {
+        let d = display.bounds, scale = display.pointsPerPixel
+        let displays = Display.all
+        var lines: [String] = []
+        if displays.count > 1 {
+            lines.append("모니터 \(displays.count)대. 지금 그림과 좌표는 모니터 \(display.number) 기준이다.")
+            for o in displays where o != display {
+                let top = all.first { Display.holding($0.frame) == o }
+                lines.append("모니터 \(o.number): " + (top.map { $0.app + ($0.title.isEmpty ? "" : " / \($0.title.prefix(60))") } ?? "창 없음"))
+            }
+        }
+        lines.append("이 모니터의 앞쪽 앱: \(scene.app.isEmpty ? "없음" : scene.app)" + (scene.window.isEmpty ? "" : " / 창: \(scene.window)"))
+        for (i, e) in scene.items.enumerated() {
+            let x = Int((e.frame.midX - d.minX) / scale), y = Int((e.frame.midY - d.minY) / scale)
+            var line = "[\(i + 1)] \(e.role)"
+            if !e.name.isEmpty { line += " \"\(e.name)\"" }
+            if !e.value.isEmpty, e.value != e.name { line += " 값=\"\(e.value)\"" }
+            lines.append(line + " (\(x),\(y))" + (e.focused ? " 입력 중" : ""))
+        }
+        if scene.items.isEmpty { lines.append("요소 목록 없음. 이미지 좌표를 쓴다.") }
+        return lines.joined(separator: "\n")
+    }
+
+    private func number(_ v: Any?) -> CGFloat? { (v as? NSNumber).map { CGFloat($0.doubleValue) } }
+}

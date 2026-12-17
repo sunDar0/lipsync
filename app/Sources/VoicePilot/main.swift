@@ -1,0 +1,79 @@
+import AppKit
+
+setvbuf(stdout, nil, _IOLBF, 0)
+let arguments = Array(CommandLine.arguments.dropFirst())
+func value(_ flag: String) -> String? {
+    arguments.firstIndex(of: flag).flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
+}
+
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+
+if let path = value("--transcribe") {
+    // 소리 파일을 마이크처럼 흘려 넣어 문장 나누기까지 확인한다.
+    Task { @MainActor in
+        let ears = Ears()
+        let model = PanelModel()
+        model.mode = .listening
+        model.hearing = true
+        let panel = StatusPanel(model: model, wave: ears.wave)
+        panel.orderFrontRegardless()
+        panel.place()
+        let begin = Date()
+        func at() -> String { String(format: "[%5.2f]", Date().timeIntervalSince(begin)) }
+        ears.onPartial = { model.heard = $0; print(at(), "듣는 중:", $0) }
+        ears.onUtterance = { print(at(), "한 마디:", $0) }
+        do { try await ears.play(file: URL(filePath: path)); exit(0) } catch { print(error.localizedDescription); exit(1) }
+    }
+    app.run()
+} else if let path = value("--mic-test") {
+    // 소리 파일을 스피커로 틀고, 마이크에 얼마나 남는지 소리 제거 전후로 비교한다. 녹음은 남기지 않는다.
+    Task { @MainActor in
+        do {
+            for on in [false, true] {
+                let ears = Ears()
+                ears.wantsEchoCancelling = on
+                var heard: [String] = []
+                ears.onUtterance = { heard.append($0) }
+                try await ears.start()
+                try await Task.sleep(for: .seconds(2))
+                let quiet = await ears.measure(seconds: 1.5)
+                let player = try Process.run(URL(filePath: "/usr/bin/afplay"), arguments: [path])
+                try await Task.sleep(for: .seconds(1))
+                let loud = await ears.measure(seconds: 6)
+                while player.isRunning { try await Task.sleep(for: .milliseconds(100)) }
+                try await Task.sleep(for: .seconds(2))
+                await ears.stop()
+                print(String(format: "소리 제거 %@(적용 %@): 조용할 때 %.1f dB, 재생 중 %.1f dB", on ? "켬" : "끔", ears.cancelsEcho ? "됨" : "안 됨", quiet, loud))
+                print("  알아들은 말:", heard.isEmpty ? "없음" : heard.joined(separator: " | "))
+            }
+            exit(0)
+        } catch { print(error.localizedDescription); exit(1) }
+    }
+    app.run()
+} else if let path = value("--look") {
+    Task { @MainActor in
+        do {
+            let begin = Date()
+            let op = Operator()
+            let display = Display.all.first { $0.number == value("--display").flatMap(Int.init) } ?? .main
+            _ = try await op.eyes.shot(display)
+            let ready = Date()
+            let o = try await op.observe(display)
+            print(String(format: "첫 화면 %.2f초, 관찰 %.3f초", ready.timeIntervalSince(begin), Date().timeIntervalSince(ready)))
+            print(o.text)
+            try Data(base64Encoded: o.image ?? "")?.write(to: URL(filePath: path))
+            exit(0)
+        } catch { print(error.localizedDescription); exit(1) }
+    }
+    app.run()
+} else {
+    let controller = MainActor.assumeIsolated {
+        let probe = value("--do").map { Probe(text: $0, dryRun: arguments.contains("--dry-run"), approve: arguments.contains("--approve"),
+                                              stopAfter: value("--stop-after").flatMap(Double.init)) }
+        return Controller(probe: probe)
+    }
+    app.delegate = controller
+    // delegate 는 약한 참조라 실행 내내 붙잡아 둔다.
+    withExtendedLifetime(controller) { app.run() }
+}

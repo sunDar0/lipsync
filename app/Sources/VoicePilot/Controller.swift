@@ -1,0 +1,495 @@
+import AppKit
+import ApplicationServices
+import Carbon.HIToolbox
+
+@MainActor
+final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private let brain = Brain()
+    private let ears = Ears()
+    private let speaker = Speaker()
+    let op = Operator()
+    let model = PanelModel()
+    private lazy var panel = StatusPanel(model: model, wave: ears.wave)
+    private lazy var ring = PointerRing()
+    private lazy var note = Note()
+    private var statusItem: NSStatusItem?
+    private var hotKey: EventHotKeyRef?
+    private var monitors: [Any] = []
+
+    private var busy = false
+    /// 멈춘 뒤 두뇌가 실제로 끝날 때까지 늦게 도착하는 조작을 막는다.
+    private var stopping = false
+    private var tasks: [Int: Task<Void, Never>] = [:]
+    private var chain: Task<Void, Never>?
+    private var taskId = 0
+    private var answer: CheckedContinuation<Bool, Never>?
+    private var lastEsc = Date.distantPast
+    private var lastError = ""
+
+    /// 점검 실행이면 메뉴와 토큰 없이 명령 하나를 처리하고 끝낸다.
+    let probe: Probe?
+    init(probe: Probe?) {
+        self.probe = probe
+        super.init()
+    }
+
+    private var speaks: Bool {
+        get { UserDefaults.standard.object(forKey: "speaks") as? Bool ?? false }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "speaks")
+            model.speaks = newValue
+            if !newValue { speaker.stop() }
+        }
+    }
+
+    func applicationDidFinishLaunching(_ n: Notification) {
+        wire()
+        panel.orderFrontRegardless()
+        panel.place()
+        if let probe {
+            op.dryRun = probe.dryRun
+            op.trace = { probe.log("  " + $0) }
+            if let after = probe.stopAfter {
+                Task {
+                    try? await Task.sleep(for: .seconds(after))
+                    probe.log("정지 요청")
+                    stopAll()
+                }
+            }
+            startBrain(token: nil)
+            return
+        }
+        buildMenus()
+        registerHotKey()
+        watchEscape()
+        askPermissions()
+        if let token = TokenStore.load() { startBrain(token: token) } else { changeToken() }
+    }
+
+    private func wire() {
+        model.speaks = speaks
+        model.onSpeaks = { [weak self] in self?.toggleSpeaks() }
+        op.hands.watchUser()
+        op.onView = { [weak self] d in self?.panel.display = d }
+        op.onStep = { [weak self] t in self?.model.step = t }
+        op.onNote = { [weak self] p, text in
+            self?.panel.avoid(p)
+            self?.ring.show(at: p, seconds: 15)
+            self?.note.show(text, at: p)
+        }
+        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.screensChanged() }
+        }
+        op.approve = { [weak self] what in await self?.ask(what) ?? false }
+        op.clearWay = { [weak self] p in self?.panel.avoid(p) }
+        op.onPoint = { [weak self] p in self?.ring.show(at: p) }
+        brain.onEvent = { [weak self] e in self?.handle(e) }
+        speaker.onChange = { [weak self] on in
+            self?.ears.muted = on
+            self?.refresh(speaking: on)
+        }
+        ears.onPartial = { [weak self] t in self?.partial(t) }
+        ears.onUtterance = { [weak self] t in self?.utterance(t) }
+        model.onStop = { [weak self] in self?.stopAll() }
+        model.onAnswer = { [weak self] ok in self?.reply(ok) }
+        model.onToggle = { [weak self] in self?.toggleListening() }
+        model.onSubmit = { [weak self] t in self?.utterance(t) }
+        model.onTyping = { [weak self] on in
+            guard let self else { return }
+            self.model.typing = on
+            self.panel.wantsKey = on
+            if on { self.panel.makeKey() } else { self.panel.resignKey(); self.panel.orderFrontRegardless() }
+        }
+        NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: panel, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.panel.place() }
+        }
+    }
+
+    /// 모니터를 꽂거나 빼면 예전 화면을 버린다.
+    private func screensChanged() {
+        panel.display = Display.all.first { $0.id == panel.display.id } ?? .main
+        panel.place()
+        Task { await op.eyes.stop() }
+    }
+
+    // MARK: - 말 처리
+
+    private func partial(_ text: String) {
+        model.heard = text
+        if busy || answer != nil, Phrases.isStop(text) { stopAll() }
+    }
+
+    func utterance(_ text: String) {
+        model.heard = text
+        if Phrases.isStop(text) {
+            if busy || answer != nil { stopAll() }
+            return
+        }
+        if answer != nil {
+            if let ok = Phrases.answer(text) { return reply(ok) }
+            // 고쳐 달라는 말이면 거절하고 그 말을 전한다. 그 밖의 말은 배경 소리일 수 있어 승인 창을 그대로 둔다.
+            if Phrases.corrects(text) { reply(false) }
+        }
+        if let on = Phrases.voice(text) {
+            speaks = on
+            model.reply = on ? "답을 소리로도 읽어 드릴게요." : "이제 글로만 보여 드릴게요."
+            return
+        }
+        if !busy, let down = Phrases.scroll(text) {
+            spawn { try? await self.op.quickScroll(down: down) }
+            return
+        }
+        guard brain.running else {
+            show("Claude 와 연결돼 있지 않습니다. 메뉴에서 토큰을 확인해 주세요.")
+            return
+        }
+        op.voiceCount += 1
+        model.step = ""
+        lastError = ""
+        setBusy(true)
+        Task {
+            do {
+                let o = try await op.observe()
+                var screen: [String: Any] = ["text": o.text]
+                screen["image"] = o.image
+                brain.user(text, screen: screen)
+            } catch {
+                show(error.localizedDescription)
+                setBusy(false)
+                probe?.finish(error.localizedDescription, failed: true)
+            }
+        }
+    }
+
+    private func handle(_ e: Brain.Event) {
+        switch e {
+        case .ready:
+            if let probe { probe.log("두뇌 준비됨"); utterance(probe.text) }
+        case .busy: setBusy(true)
+        case .idle:
+            stopping = false
+            setBusy(false)
+            probe?.finish(lastError.isEmpty ? model.reply : lastError, failed: !lastError.isEmpty)
+        case .say(let text):
+            guard !stopping else { return }
+            model.reply = text
+            probe?.log("답: \(text)")
+            if speaks, probe == nil { speaker.say(text) }
+        case .call(let id, let name, let args): perform(id, name, args)
+        case .error(let message, let auth):
+            lastError = message
+            show(message)
+            if auth, probe == nil { changeToken(reason: message) }
+        case .exited:
+            stopping = false
+            setBusy(false)
+            show("두뇌가 멈췄습니다. 메뉴의 '다시 연결'을 눌러 주세요.")
+            probe?.finish("두뇌가 종료됨", failed: true)
+        }
+    }
+
+    private func perform(_ id: Int, _ name: String, _ args: [String: Any]) {
+        guard !stopping else { return brain.result(id: id, text: "사용자가 멈췄다.", image: nil, error: true) }
+        probe?.log("\(name) \(Probe.json(args))")
+        // 혼잣말에는 읽던 답을 지우지 않도록, 실제로 일을 시작할 때 지운다.
+        model.reply = ""
+        note.close()
+        let previous = chain
+        chain = spawn {
+            // 조작은 한 번에 하나씩만 한다.
+            await previous?.value
+            do {
+                try Task.checkCancellation()
+                let r = try await (name == "act" ? self.op.act(args) : self.op.look(args))
+                self.probe?.log(String(r.text.prefix(400)))
+                self.brain.result(id: id, text: r.text, image: r.image, error: r.failed)
+            } catch is CancellationError {
+                self.brain.result(id: id, text: "사용자가 멈췄다.", image: nil, error: true)
+            } catch {
+                self.brain.result(id: id, text: error.localizedDescription, image: nil, error: true)
+            }
+        }
+    }
+
+    @discardableResult
+    private func spawn(_ work: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        taskId += 1
+        let id = taskId
+        let t = Task { @MainActor in
+            await work()
+            self.tasks[id] = nil
+        }
+        tasks[id] = t
+        return t
+    }
+
+    func stopAll() {
+        speaker.stop()
+        reply(false)
+        tasks.values.forEach { $0.cancel() }
+        if busy {
+            stopping = true
+            brain.interrupt()
+        }
+        model.reply = "멈췄습니다."
+    }
+
+    // MARK: - 승인
+
+    private func ask(_ what: String) async -> Bool {
+        if let probe { probe.log("승인 요청: \(what) -> \(probe.approve ? "승인" : "거절")"); return probe.approve }
+        reply(false)
+        model.question = what
+        if speaks { speaker.say("\(what), 실행하려면 승인이라고 말해 주세요.") }
+        let timeout = Task {
+            try? await Task.sleep(for: .seconds(45))
+            if !Task.isCancelled { reply(false) }
+        }
+        defer { timeout.cancel() }
+        return await withCheckedContinuation { answer = $0 }
+    }
+
+    private func reply(_ ok: Bool) {
+        model.question = nil
+        answer?.resume(returning: ok)
+        answer = nil
+    }
+
+    // MARK: - 상태
+
+    private func setBusy(_ on: Bool) {
+        busy = on
+        if !on { panel.home() }
+        refresh(speaking: false)
+    }
+
+    private func refresh(speaking: Bool) {
+        model.hearing = ears.listening
+        model.mode = speaking ? .speaking : busy ? .working : ears.listening ? .listening : .off
+        let icon = switch model.mode {
+        case .off: "mic.slash"
+        case .listening: "mic.fill"
+        case .working: "cursorarrow.motionlines"
+        case .speaking: "speaker.wave.2.fill"
+        }
+        statusItem?.button?.image = NSImage(systemSymbolName: icon, accessibilityDescription: "Voice Pilot")
+    }
+
+    private func show(_ text: String) {
+        model.reply = text
+        NSLog("%@", text)
+        panel.orderFrontRegardless()
+    }
+
+    @objc func toggleListening() {
+        Task {
+            if ears.listening {
+                await ears.stop()
+                if !busy { await op.eyes.stop() }
+                model.heard = ""
+            } else {
+                do {
+                    ears.wantsEchoCancelling = filtersSpeakers
+                    try await ears.start()
+                    _ = try await op.observe()
+                } catch { show(error.localizedDescription) }
+            }
+            refresh(speaking: false)
+        }
+    }
+
+    // MARK: - 토큰과 연결
+
+    private func startBrain(token: String?) {
+        tasks.values.forEach { $0.cancel() }
+        reply(false)
+        stopping = false
+        setBusy(false)
+        do { try brain.start(token: token) } catch { show(error.localizedDescription) }
+    }
+
+    @objc private func reconnect() {
+        if let t = TokenStore.load() { startBrain(token: t) } else { changeToken() }
+    }
+
+    @objc private func changeTokenFromMenu() { changeToken() }
+
+    private func changeToken(reason: String? = nil) {
+        let alert = NSAlert()
+        alert.messageText = TokenStore.load() == nil ? "Claude 장기 토큰 입력" : "Claude 장기 토큰 바꾸기"
+        alert.informativeText = (reason.map { $0 + "\n\n" } ?? "")
+            + "터미널에서 claude setup-token 을 실행해 받은 토큰을 붙여넣으세요. 토큰은 이 맥의 키체인에만 저장됩니다."
+        let field = NSSecureTextField(frame: .init(x: 0, y: 0, width: 360, height: 24))
+        field.placeholderString = "sk-ant-oat…"
+        alert.accessoryView = field
+        alert.addButton(withTitle: "저장")
+        alert.addButton(withTitle: "취소")
+        alert.window.initialFirstResponder = field
+        NSApp.activate()
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        guard let token = TokenStore.clean(field.stringValue) else {
+            return changeToken(reason: "토큰 형식이 아닙니다. sk-ant-oat 로 시작해야 합니다.")
+        }
+        do {
+            try TokenStore.save(token)
+            startBrain(token: token)
+            show("토큰을 저장했습니다. 첫 명령에서 유효한지 확인됩니다.")
+        } catch { show(error.localizedDescription) }
+    }
+
+    @objc private func deleteToken() {
+        TokenStore.delete()
+        stopAll()
+        brain.stop()
+        setBusy(false)
+        show("토큰을 지우고 연결을 끊었습니다.")
+    }
+
+    // MARK: - 메뉴, 단축키, 권한
+
+    private func buildMenus() {
+        // 메뉴바 앱에는 편집 메뉴가 없어서, 없으면 토큰 입력란에 ⌘V 가 먹지 않는다.
+        let main = NSMenu(), holder = NSMenuItem(), edit = NSMenu(title: "편집")
+        edit.addItem(withTitle: "오려두기", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "복사", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "붙여넣기", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "전체 선택", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        holder.submenu = edit
+        main.addItem(holder)
+        NSApp.mainMenu = main
+
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        let menu = NSMenu()
+        menu.delegate = self
+        item.menu = menu
+        statusItem = item
+        refresh(speaking: false)
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        func add(_ title: String, _ action: Selector, on: Bool = false) {
+            let i = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            i.target = self
+            i.state = on ? .on : .off
+            menu.addItem(i)
+        }
+        add(ears.listening ? "듣기 끄기 (⌃⌥Space)" : "듣기 켜기 (⌃⌥Space)", #selector(toggleListening))
+        add("답을 소리로 읽기", #selector(toggleSpeaks), on: speaks)
+        add("스피커 소리 걸러내기", #selector(toggleEcho), on: filtersSpeakers)
+        add("상태 바 보이기", #selector(togglePanel), on: panel.isVisible)
+        menu.addItem(.separator())
+        add("토큰 바꾸기…", #selector(changeTokenFromMenu))
+        add("토큰 지우기", #selector(deleteToken))
+        add("다시 연결", #selector(reconnect))
+        add("권한 설정 열기", #selector(openPrivacy))
+        menu.addItem(.separator())
+        add("종료", #selector(quit))
+    }
+
+    private var filtersSpeakers: Bool { UserDefaults.standard.object(forKey: "filtersSpeakers") as? Bool ?? true }
+    @objc private func toggleEcho() {
+        UserDefaults.standard.set(!filtersSpeakers, forKey: "filtersSpeakers")
+        guard ears.listening else { return }
+        Task {
+            await ears.stop()
+            ears.wantsEchoCancelling = filtersSpeakers
+            do { try await ears.start() } catch { show(error.localizedDescription) }
+            refresh(speaking: false)
+        }
+    }
+    @objc private func toggleSpeaks() { speaks.toggle() }
+    @objc private func togglePanel() { if panel.isVisible { panel.orderOut(nil) } else { panel.orderFrontRegardless() } }
+    @objc private func quit() { NSApp.terminate(nil) }
+    @objc private func openPrivacy() {
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+    }
+
+    func applicationWillTerminate(_ n: Notification) { brain.stop() }
+
+    private func askPermissions() {
+        let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+        let touch = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
+        let screen = CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess()
+        var missing: [String] = []
+        if !touch { missing.append("손쉬운 사용") }
+        if !screen { missing.append("화면 및 시스템 오디오 녹음") }
+        if !missing.isEmpty {
+            show("시스템 설정 > 개인정보 보호 및 보안에서 \(missing.joined(separator: ", ")) 권한을 켠 뒤 앱을 다시 열어 주세요.")
+        }
+    }
+
+    private func registerHotKey() {
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        InstallEventHandler(GetApplicationEventTarget(), { _, _, context in
+            guard let context else { return noErr }
+            let me = Unmanaged<Controller>.fromOpaque(context).takeUnretainedValue()
+            MainActor.assumeIsolated { me.toggleListening() }
+            return noErr
+        }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), nil)
+        let status = RegisterEventHotKey(UInt32(kVK_Space), UInt32(controlKey | optionKey), EventHotKeyID(signature: 0x5650_494C, id: 1),
+                                         GetApplicationEventTarget(), 0, &hotKey)
+        if status != noErr { show("⌃⌥Space 단축키를 다른 앱이 쓰고 있습니다. 메뉴에서 켜 주세요.") }
+    }
+
+    private func watchEscape() {
+        let check: (NSEvent) -> Void = { [weak self] e in
+            guard e.keyCode == UInt16(kVK_Escape), !e.isARepeat,
+                  e.cgEvent?.getIntegerValueField(.eventSourceUserData) != Hands.mark else { return }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if Date().timeIntervalSince(self.lastEsc) < 1 { self.stopAll() }
+                self.lastEsc = Date()
+            }
+        }
+        if let m = NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: check) { monitors.append(m) }
+        if let m = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { check($0); return $0 }) { monitors.append(m) }
+    }
+}
+
+/// Claude 를 거치지 않고 앱이 바로 알아듣는 말.
+enum Phrases {
+    private static func bare(_ s: String) -> String { s.filter { $0.isLetter || $0.isNumber } }
+    private static func fits(_ s: String, _ pattern: String) -> Bool {
+        s.range(of: "^(?:\(pattern))$", options: .regularExpression) != nil
+    }
+    /// 말머리와 말끝. 이 밖의 말이 섞이면 다른 뜻일 수 있어 Claude 에게 넘긴다.
+    private static let opening = "(?:네|예|응|어|음|야|자|아|그래|그래요|좋아|좋아요|오케이|그럼|이제|일단|그거|이거|바로|좀)*"
+    private static let ending = "(?:해|해줘|해줘요|해주세요|해봐|해라|해요|줘|줘요|주세요|봐|봐요|좀|요)*"
+
+    /// "영상 멈춰 줘"처럼 대상이 있는 말은 정지가 아니라 시키는 일이다.
+    static func isStop(_ s: String) -> Bool {
+        fits(bare(s), opening + "(?:아니|잠깐|잠깐만|잠시|잠시만)*" + opening + "(?:정지|멈춰|멈춰라|멈추|스톱|스탑|그만|그만하자|중지|중단)(?:시켜)?" + ending)
+    }
+
+    /// 승인에는 "승인"이라는 말이 꼭 있어야 한다. "네", "좋아"만으로는 영상이나 옆 사람의 말과 구별할 수 없다.
+    static func answer(_ s: String) -> Bool? {
+        let t = bare(s)
+        let yes = "승인(?:해|해줘|해줘요|해주세요|해요|할게|할게요|할께|할께요|합니다|하겠습니다|한다|하자|이야|이요|요)?"
+        let then = "(?:(?:진행|실행|계속|보내|전송)(?:해|해줘|해주세요|줘|주세요)?)?"
+        if fits(t, opening + yes + then) { return true }
+        if t.contains("승인"), ["안", "하지마", "말아", "못", "취소"].contains(where: t.contains) { return false }
+        if fits(t, opening + "(?:아니|아니야|아니요|아니오|취소|거절|안돼|안돼요|하지마|하지마요|하지마세요|하지말아줘|보내지마|보내지마세요)+(?:할게|할게요|할께|할래)?" + ending) { return false }
+        return nil
+    }
+
+    static func corrects(_ s: String) -> Bool {
+        let t = bare(s)
+        return t.hasPrefix("아니") || t.hasPrefix("취소") || t.hasPrefix("잠깐") || t.contains("말고")
+    }
+
+    static func voice(_ s: String) -> Bool? {
+        let t = bare(s)
+        let subject = opening + "(?:비서)?(?:음성|목소리)(?:답변|안내|출력)?(?:은|는|을|를|좀)*"
+        if fits(t, subject + "(?:꺼|끄기|끄자)" + ending) || fits(t, opening + "(?:소리내서|소리로)?(?:읽지마|읽어주지마|말하지마)(?:세요|요)?") { return false }
+        if fits(t, subject + "(?:켜|켜기|켜자)" + ending) || fits(t, opening + "소리(?:내서|로)(?:읽어|말해|답해)" + ending) { return true }
+        return nil
+    }
+
+    static func scroll(_ s: String) -> Bool? {
+        let t = bare(s)
+        if ["아래로스크롤", "아래로스크롤해줘", "스크롤내려", "스크롤내려줘", "스크롤내려봐", "밑으로스크롤", "밑으로스크롤해줘", "스크롤다운"].contains(t) { return true }
+        if ["위로스크롤", "위로스크롤해줘", "스크롤올려", "스크롤올려줘", "스크롤올려봐", "스크롤업"].contains(t) { return false }
+        return nil
+    }
+}
