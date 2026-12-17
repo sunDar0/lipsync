@@ -108,6 +108,20 @@ final class Operator {
         return Report(text: o.text, image: o.image)
     }
 
+    func menus(_ args: [String: Any]) async throws -> Report {
+        guard let app = front else { throw Failure("앞쪽 앱이 없습니다.") }
+        onStep("메뉴를 살펴보는 중")
+        let words = (args["query"] as? String ?? "").lowercased().split(whereSeparator: { $0.isWhitespace || $0 == "," }).map(String.init)
+        let items = await elements.menus(pid: app.processIdentifier)
+        guard !items.isEmpty else { throw Failure("\(app.localizedName ?? "이 앱") 의 메뉴를 읽지 못했습니다.") }
+        let found = words.isEmpty ? items : items.filter { i in words.contains { i.path.lowercased().contains($0) } }
+        let shown = found.prefix(350).map { $0.path + ($0.shortcut.isEmpty ? "" : " (\($0.shortcut))") + ($0.enabled ? "" : " [지금은 못 씀]") }
+        var text = "\(app.localizedName ?? "") 메뉴 \(items.count)개 중 \(found.count)개\n" + shown.joined(separator: "\n")
+        if found.isEmpty { text += "맞는 항목이 없다. query 없이 전체를 보거나 다른 낱말로 찾는다." }
+        if found.count > shown.count { text += "\n나머지 \(found.count - shown.count)개는 query 로 좁혀서 본다." }
+        return Report(text: text)
+    }
+
     func act(_ args: [String: Any]) async throws -> Report {
         let steps = args["steps"] as? [[String: Any]] ?? []
         let voice = voiceCount
@@ -187,6 +201,16 @@ final class Operator {
             touched = Display.containing(p)
             onNote(p, s["text"] as? String ?? label)
             return "point"
+        case "menu":
+            guard let app = front else { throw Failure("앞쪽 앱이 없습니다.") }
+            let path = s["path"] as? String ?? ""
+            let item = try await elements.menuItem(pid: app.processIdentifier, path: path)
+            guard item.enabled else { throw Failure("'\(item.path)' 메뉴는 지금 쓸 수 없습니다.") }
+            if let risk = declared ?? Guard.click(names: [item.path.components(separatedBy: " > ").last ?? ""], bundle: app.bundleIdentifier ?? "") {
+                try await confirm(risk)
+            }
+            if !dryRun { try await elements.press(item) }
+            return "menu \(item.path)"
         case "type":
             let text = s["text"] as? String ?? ""
             let bundle = front?.bundleIdentifier ?? ""
@@ -313,6 +337,7 @@ final class Operator {
         case "click": "누르는 중 \(what)"
         case "point": "알려 주는 중 \(what)"
         case "type": "입력하는 중 \((s["text"] as? String ?? "").prefix(30))"
+        case "menu": "메뉴 실행 중 \(s["path"] as? String ?? "")"
         case "key": "단축키 \(s["keys"] as? String ?? "")"
         case "scroll": "스크롤하는 중"
         case "drag": "끌어 옮기는 중"

@@ -89,6 +89,87 @@ actor Elements {
         return scene
     }
 
+    struct MenuItem: @unchecked Sendable {
+        let ref: AXUIElement
+        let path: String
+        let shortcut: String
+        let enabled: Bool
+    }
+
+    /// 메뉴를 열지 않고 끝 항목까지 모두 읽는다. 시스템 종료가 있는 Apple 메뉴는 뺀다.
+    func menus(pid: pid_t) -> [MenuItem] {
+        let root = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(root, 0.5)
+        guard let bar = Self.element(root, kAXMenuBarAttribute) else { return [] }
+        let deadline = Date().addingTimeInterval(3)
+        var out: [MenuItem] = []
+        func walk(_ node: AXUIElement, _ path: [String], _ depth: Int) {
+            guard depth < 6, out.count < 1500, Date() < deadline else { return }
+            for child in Self.children(node) {
+                guard let v = Self.menuValues(child) else { continue }
+                let title = Self.clean(v[0] as? String ?? "", 80)
+                let inner = v[4] as? [AXUIElement] ?? []
+                if v[5] as? String == "AXMenu" { walk(child, path, depth); continue }
+                guard !title.isEmpty else { continue }
+                if !inner.isEmpty {
+                    walk(child, path + [title], depth + 1)
+                } else {
+                    out.append(MenuItem(ref: child, path: (path + [title]).joined(separator: " > "),
+                                        shortcut: Self.shortcut(v[2] as? String, v[3] as? Int), enabled: v[1] as? Bool ?? true))
+                }
+            }
+        }
+        for top in Self.children(bar).dropFirst() {
+            walk(top, [Self.string(top, kAXTitleAttribute)], 1)
+        }
+        return out
+    }
+
+    func menuItem(pid: pid_t, path: String) throws -> MenuItem {
+        func key(_ s: String) -> [String] {
+            s.components(separatedBy: ">").map { $0.lowercased().filter { !$0.isWhitespace && $0 != "…" && $0 != "." } }
+        }
+        let want = key(path)
+        guard !want.contains(""), let last = want.last else { throw Failure("메뉴 경로가 비었습니다.") }
+        let items = menus(pid: pid)
+        if let exact = items.first(where: { key($0.path) == want }) { return exact }
+        // 앞 단계를 빼먹었어도 이름이 하나뿐이면 그것이다.
+        let same = items.filter { key($0.path).last == last }
+        if same.count == 1 { return same[0] }
+        throw Failure("'\(path)' 메뉴를 찾지 못했습니다." + (same.isEmpty ? " menus 로 확인한다." : " 후보: " + same.prefix(5).map(\.path).joined(separator: ", ")))
+    }
+
+    func press(_ item: MenuItem) throws {
+        let r = AXUIElementPerformAction(item.ref, kAXPressAction as CFString)
+        // 대화상자를 띄우는 메뉴는 실행되고도 응답이 늦어 시간 초과로 돌아온다.
+        guard r == .success || r == .cannotComplete else { throw Failure("'\(item.path)' 메뉴를 실행하지 못했습니다.") }
+    }
+
+    private static func children(_ e: AXUIElement) -> [AXUIElement] {
+        var v: CFTypeRef?
+        AXUIElementCopyAttributeValue(e, kAXChildrenAttribute as CFString, &v)
+        return v as? [AXUIElement] ?? []
+    }
+
+    private static func menuValues(_ e: AXUIElement) -> [Any]? {
+        let keys = [kAXTitleAttribute, kAXEnabledAttribute, kAXMenuItemCmdCharAttribute, kAXMenuItemCmdModifiersAttribute,
+                    kAXChildrenAttribute, kAXRoleAttribute] as CFArray
+        var out: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(e, keys, AXCopyMultipleAttributeOptions(), &out) == .success,
+              let list = out as? [Any], list.count == 6 else { return nil }
+        return list
+    }
+
+    private static func shortcut(_ char: String?, _ modifiers: Int?) -> String {
+        guard let char, !char.isEmpty, let c = char.unicodeScalars.first, c.value > 32 else { return "" }
+        let m = modifiers ?? 0
+        var parts = m & 8 == 0 ? ["cmd"] : []
+        if m & 4 != 0 { parts.append("ctrl") }
+        if m & 2 != 0 { parts.append("alt") }
+        if m & 1 != 0 { parts.append("shift") }
+        return (parts + [char.lowercased()]).joined(separator: "+")
+    }
+
     /// 누르기 직전의 실제 위치. 요소가 사라졌거나 옮겨졌는지 알 수 있다.
     func currentFrame(_ item: Item) -> CGRect? {
         guard let v = Self.values(item.ref), v[0] is String else { return nil }

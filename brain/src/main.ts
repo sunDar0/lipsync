@@ -1,6 +1,8 @@
 import { query, type Query, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { IGNORE, SYSTEM_PROMPT } from './prompt.ts'
-import { macServer } from './tools.ts'
+import { index } from './guides.ts'
+import { macServer, startTurn } from './tools.ts'
+import { webHooks } from './web.ts'
 import { listen, send, settle, type Screen } from './wire.ts'
 
 const MODEL = process.env.VOICE_PILOT_MODEL || 'claude-opus-5-5'
@@ -49,6 +51,8 @@ let session: Query
 let images = 0
 let unanswered = 0
 let carryOver = ''
+let held = ''
+let shownIndex: string | null = null
 
 function childEnv(): Record<string, string | undefined> {
   const env: Record<string, string | undefined> = { ...process.env }
@@ -63,16 +67,20 @@ function childEnv(): Record<string, string | undefined> {
 function open() {
   inbox = new Inbox()
   images = 0
+  shownIndex = null
   session = query({
     prompt: inbox,
     options: {
       model: MODEL,
       effort: 'low',
       systemPrompt: SYSTEM_PROMPT,
-      tools: [],
+      tools: ['WebSearch', 'WebFetch'],
+      hooks: webHooks,
       mcpServers: { mac: macServer },
       strictMcpConfig: true,
-      allowedTools: ['mcp__mac__act', 'mcp__mac__look'],
+      allowedTools: ['mcp__mac', 'WebSearch', 'WebFetch'],
+      // 헤매다가 끝없이 쓰지 않게 한다.
+      maxTurns: 60,
       permissionMode: 'dontAsk',
       settingSources: [],
       persistSession: false,
@@ -81,6 +89,11 @@ function open() {
     },
   })
   void read(session)
+}
+
+function say(text: string) {
+  remember(`비서: ${text}`)
+  send({ t: 'say', text })
 }
 
 async function read(current: Query) {
@@ -92,15 +105,23 @@ async function read(current: Query) {
           continue
         }
         for (const block of m.message.content) {
-          if (block.type === 'tool_use') images++
+          if (block.type === 'tool_use') {
+            images++
+            held = ''
+          }
           if (block.type !== 'text') continue
           const text = block.text.replaceAll(IGNORE, '').trim()
           if (!text) continue
-          remember(`비서: ${text}`)
-          send({ t: 'say', text })
+          // 조작 직전에 새어 나온 영어 혼잣말일 수 있다. 뒤에 조작이 없을 때만 답으로 본다.
+          if (/[가-힣]/.test(text)) say(text)
+          else held = text
         }
       } else if (m.type === 'result') {
         unanswered = 0
+        if (held) say(held)
+        held = ''
+        startTurn()
+        if (m.subtype === 'error_max_turns') send({ t: 'say', text: '너무 오래 걸려서 여기서 멈췄습니다.' })
         send({ t: 'idle' })
         if (images >= MAX_IMAGES) renew()
       }
@@ -135,7 +156,11 @@ function onUser(text: string, screen: Screen) {
   send({ t: 'busy' })
   unanswered++
   if (screen.image) images++
-  const body = `${carryOver}[사용자의 말]\n${text}\n\n[현재 화면]\n${screen.text}`
+  const guides = index()
+  // 바뀌었을 때만 다시 알려 준다.
+  const known = guides === shownIndex ? '' : `[익힌 사용법 목록]\n${guides || '없음'}\n\n`
+  shownIndex = guides
+  const body = `${carryOver}${known}[사용자의 말]\n${text}\n\n[현재 화면]\n${screen.text}`
   carryOver = ''
   remember(`사용자: ${text}`)
   inbox.push({

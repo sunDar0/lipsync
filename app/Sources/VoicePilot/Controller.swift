@@ -175,6 +175,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             model.reply = text
             probe?.log("답: \(text)")
             if speaks, probe == nil { speaker.say(text) }
+        case .step(let text):
+            model.step = text
+            probe?.log("  \(text)")
         case .call(let id, let name, let args): perform(id, name, args)
         case .error(let message, let auth):
             lastError = message
@@ -200,7 +203,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             await previous?.value
             do {
                 try Task.checkCancellation()
-                let r = try await (name == "act" ? self.op.act(args) : self.op.look(args))
+                let r = switch name {
+                case "act": try await self.op.act(args)
+                case "menus": try await self.op.menus(args)
+                default: try await self.op.look(args)
+                }
                 self.probe?.log(String(r.text.prefix(400)))
                 self.brain.result(id: id, text: r.text, image: r.image, error: r.failed)
             } catch is CancellationError {
@@ -382,6 +389,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add("토큰 바꾸기…", #selector(changeTokenFromMenu))
         add("토큰 지우기", #selector(deleteToken))
         add("다시 연결", #selector(reconnect))
+        add("익힌 사용법 보기", #selector(openGuides))
         add("권한 설정 열기", #selector(openPrivacy))
         menu.addItem(.separator())
         add("종료", #selector(quit))
@@ -401,6 +409,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func toggleSpeaks() { speaks.toggle() }
     @objc private func togglePanel() { if panel.isVisible { panel.orderOut(nil) } else { panel.orderFrontRegardless() } }
     @objc private func quit() { NSApp.terminate(nil) }
+    @objc private func openGuides() {
+        try? FileManager.default.createDirectory(at: Brain.guides, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        NSWorkspace.shared.open(Brain.guides)
+    }
     @objc private func openPrivacy() {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
     }

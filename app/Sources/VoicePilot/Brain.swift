@@ -6,9 +6,14 @@ final class Brain {
     enum Event {
         case ready, busy, idle, exited
         case say(String)
+        case step(String)
         case call(id: Int, name: String, args: [String: Any])
         case error(String, auth: Bool)
     }
+
+    static let home = URL.applicationSupportDirectory.appending(path: "VoicePilot")
+    /// 익힌 사용법이 쌓이는 곳.
+    static let guides = home.appending(path: "guides")
 
     var onEvent: (Event) -> Void = { _ in }
     private var process: Process?
@@ -25,7 +30,7 @@ final class Brain {
         let script = ProcessInfo.processInfo.environment["VOICE_PILOT_BRAIN"].map { URL(filePath: $0) }
             ?? Bundle.main.resourceURL?.appending(path: "brain/src/main.ts")
         guard let script, fm.fileExists(atPath: script.path) else { throw Failure("두뇌 모듈을 찾지 못했습니다.") }
-        let home = URL.applicationSupportDirectory.appending(path: "VoicePilot")
+        let home = Self.home
         let work = home.appending(path: "work")
         try fm.createDirectory(at: work, withIntermediateDirectories: true)
 
@@ -33,6 +38,7 @@ final class Brain {
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
         env["CLAUDE_CODE_OAUTH_TOKEN"] = nil
         for k in env.keys where k == "CLAUDECODE" || k.hasPrefix("CLAUDE_CODE_") { env[k] = nil }
+        if env["VOICE_PILOT_GUIDES"] == nil { env["VOICE_PILOT_GUIDES"] = Self.guides.path }
         if let token {
             env["CLAUDE_CODE_OAUTH_TOKEN"] = token
             env["CLAUDE_CONFIG_DIR"] = home.appending(path: "claude").path
@@ -110,6 +116,7 @@ final class Brain {
         case "busy": onEvent(.busy)
         case "idle": onEvent(.idle)
         case "say": onEvent(.say(m["text"] as? String ?? ""))
+        case "step": onEvent(.step(m["text"] as? String ?? ""))
         case "error": onEvent(.error(m["message"] as? String ?? "알 수 없는 오류", auth: m["auth"] as? Bool ?? false))
         case "call":
             onEvent(.call(id: m["id"] as? Int ?? 0, name: m["name"] as? String ?? "", args: m["args"] as? [String: Any] ?? [:]))

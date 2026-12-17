@@ -1,5 +1,7 @@
 import { createInterface } from 'node:readline'
 
+export type AppTool = 'act' | 'look' | 'menus'
+
 export interface Screen { image?: string; text: string }
 
 export type FromApp =
@@ -12,7 +14,8 @@ export type ToApp =
   | { t: 'busy' }
   | { t: 'idle' }
   | { t: 'say'; text: string }
-  | { t: 'call'; id: number; name: 'act' | 'look'; args: unknown }
+  | { t: 'step'; text: string }
+  | { t: 'call'; id: number; name: AppTool; args: unknown }
   | { t: 'error'; message: string; auth: boolean }
 
 export function send(message: ToApp): void {
@@ -37,7 +40,7 @@ type Result = Extract<FromApp, { t: 'result' }>
 const waiting = new Map<number, (r: Result) => void>()
 let nextId = 1
 
-export function callApp(name: 'act' | 'look', args: unknown): Promise<Result> {
+export function callApp(name: AppTool, args: unknown): Promise<Result> {
   const id = nextId++
   return new Promise((resolve) => {
     waiting.set(id, resolve)
