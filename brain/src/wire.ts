@@ -11,6 +11,7 @@ export type FromApp =
   | { t: 'user'; text: string; screen: Screen }
   | { t: 'result'; id: number; text: string; image?: string; error?: boolean; place?: Place }
   | { t: 'forget' }
+  | { t: 'note'; said: string; place?: Place }
   | { t: 'interrupt' }
 
 export type ToApp =

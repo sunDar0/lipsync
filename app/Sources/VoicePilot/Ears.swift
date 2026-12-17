@@ -5,6 +5,8 @@ import Speech
 @MainActor
 final class Ears {
     var onPartial: (String) -> Void = { _ in }
+    /// 말이 잠깐 멎은 때. 명령이 확정되기 전에 화면을 미리 준비하게 한다.
+    var onPause: () -> Void = {}
     var onUtterance: (String) -> Void = { _ in }
     /// 앱이 말하는 동안 자기 목소리를 듣지 않도록 막는다.
     var muted = false { didSet { feeder?.muted = muted } }
@@ -24,6 +26,9 @@ final class Ears {
     private var settled = ""
     private var tentative = ""
     private var lastChange = Date.distantPast
+
+    /// 사람 목소리가 마지막으로 들린 때.
+    var lastVoice: Date { feeder?.lastVoice ?? .distantPast }
 
     func start() async throws {
         guard !listening else { return }
@@ -111,6 +116,10 @@ final class Ears {
             throw Failure("음성 인식용 오디오 형식이 없습니다.")
         }
         let analyzer = SpeechAnalyzer(modules: [transcriber])
+        // 짧은 낱말은 잘못 듣기 쉬워 자주 나오는 말을 미리 알려 준다.
+        let context = AnalysisContext()
+        context.contextualStrings[.general] = Self.hints
+        try await analyzer.setContext(context)
         let (stream, sink) = AsyncStream.makeStream(of: AnalyzerInput.self)
         let feeder = Feeder(format: format, sink: sink)
         feeder.muted = muted
@@ -162,6 +171,17 @@ final class Ears {
         if !whole.isEmpty { onPartial(whole) }
     }
 
+    /// 조작할 때 자주 쓰는 말과 이 맥에 있는 앱 이름.
+    private static let hints: [String] = {
+        let words = ["새 탭", "탭 닫아 줘", "크롬", "유튜브", "메일", "새 창", "새 문서", "새 폴더", "뒤로 가", "새로고침", "곱하기", "나누기",
+                     "더하기", "빼기", "계산해 줘", "검색해 줘", "스크롤", "승인", "카카오톡", "슬랙", "다운로드", "바탕화면", "캡처", "붙여넣기"]
+        let apps = ["/Applications", "/System/Applications"].flatMap { f in
+            ((try? FileManager.default.contentsOfDirectory(atPath: f)) ?? []).filter { $0.hasSuffix(".app") }
+                .map { FileManager.default.displayName(atPath: f + "/" + $0).replacingOccurrences(of: ".app", with: "") }
+        }
+        return words + apps.prefix(70)
+    }()
+
     /// 말이 아닌 소리와 추임새는 명령으로 넘기지 않는다.
     private static func isFiller(_ s: String) -> Bool {
         let t = s.filter { $0.isLetter || $0.isNumber }
@@ -173,24 +193,40 @@ final class Ears {
     /// 소리가 잠시 멎으면 한 마디로 묶는다. 인식 결과는 뭉쳐서 늦게 오므로 결과의 간격이 아니라 소리 크기로 판단한다.
     private func watchSilence(_ feeder: Feeder) {
         pause = Task { [weak self] in
-            var handled = Date.distantPast
+            var handled = Date.distantPast, paused = Date.distantPast, asked = Date.distantPast
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(40))
                 let voice = feeder.lastVoice
                 guard let self, !Task.isCancelled else { return }
-                let silent = voice > handled && Date().timeIntervalSince(voice) > 0.6
+                let gap = Date().timeIntervalSince(voice)
+                if gap > 0.12, voice > paused, !self.current.isEmpty {
+                    paused = voice
+                    self.onPause()
+                }
+                // 인식 결과는 소리보다 늦게 온다. 멎자마자 한 번 확정을 재촉해야 말이 끝났는지 일찍 알 수 있다.
+                // 숫자는 재촉하면 빠지거나 틀리게 확정되는 일이 있어 그대로 기다린다.
+                if gap > 0.25, voice > asked, voice > handled, !self.current.isEmpty, !Phrases.hasNumber(self.current) {
+                    asked = voice
+                    try? await self.analyzer?.finalize(through: nil)
+                }
+                // 다 끝난 말이면 빨리, 하다 만 말이면 조금 더 기다린다.
+                let early = voice > handled && gap > 0.3 && Phrases.soundsComplete(self.current)
+                let silent = early || (voice > handled && gap > 0.7)
                 // 배경 소리가 끊이지 않아도, 알아들은 말이 더 늘지 않으면 끝난 것으로 본다.
                 let stalled = !silent && !self.current.isEmpty && Date().timeIntervalSince(self.lastChange) > 1.6
                 guard silent || stalled else { continue }
-                handled = voice
+                if !early { handled = voice }
                 try? await self.analyzer?.finalize(through: nil)
                 // 확정 결과가 도착할 시간을 준다.
                 for _ in 0..<12 where !self.tentative.isEmpty || self.settled.isEmpty {
                     try? await Task.sleep(for: .milliseconds(25))
                 }
                 // 그사이 말을 이어 갔으면 다음 침묵에서 함께 보낸다.
-                if silent, feeder.lastVoice > handled { continue }
+                if silent, feeder.lastVoice > voice { continue }
                 let text = self.current
+                // 확정하고 보니 말이 덜 끝났으면 보통 침묵 시간까지 기다린다.
+                if early, !Phrases.soundsComplete(text) { continue }
+                handled = voice
                 self.settled = ""
                 self.tentative = ""
                 if !Task.isCancelled, !Self.isFiller(text) { self.onUtterance(text) }

@@ -39,6 +39,10 @@ final class Operator {
 
     private var seenAt = Date.distantPast
     private var seenApp: pid_t?
+    private var actVoice = 0
+    private var heldFrom = Date.distantPast
+    private var heldUntil = Date.distantPast
+    private var ahead: (at: Date, work: Task<(image: String?, text: String), Error>)?
 
     private var front: NSRunningApplication? {
         if let a = NSWorkspace.shared.frontmostApplication, a.processIdentifier != getpid() { lastApp = a }
@@ -79,6 +83,7 @@ final class Operator {
 
     /// 마지막으로 화면을 본 뒤 사용자가 끼어들었거나 앞쪽 앱이 바뀌었으면 입력을 보내지 않는다.
     private func checkUndisturbed() throws {
+        if voiceCount != actVoice { throw Failure("사용자가 새로 말했다. 이어서 전달되는 말을 확인한다.") }
         if hands.lastUserPress > seenAt {
             throw Failure("사용자가 직접 마우스나 키보드를 눌러서 멈췄다. 새 화면에서 달라진 것을 확인하고 이어 간다.")
         }
@@ -87,14 +92,62 @@ final class Operator {
         }
     }
 
-    private func ready() async throws {
+    /// 사용자가 말하는 동안 손을 멈춘다. 말이 이어지면 늘어나고, 배경 소리에 묶이지 않게 8초를 넘기지 않는다.
+    func hold() {
+        if heldUntil < Date() { heldFrom = Date() }
+        guard Date().timeIntervalSince(heldFrom) < 8 else { return }
+        heldUntil = Date().addingTimeInterval(2)
+    }
+
+    func release() { heldUntil = .distantPast }
+
+    private func listenFirst() async throws {
+        guard heldUntil > Date() else { return }
+        trace("말씀을 듣느라 손을 멈춤")
+        onStep("듣고 있어요")
+        while heldUntil > Date() { try await Task.sleep(for: .milliseconds(30)) }
+    }
+
+    private func guardInput() async throws {
+        try await listenFirst()
         try checkUndisturbed()
+    }
+
+    private func ready() async throws {
+        try await guardInput()
         try await hands.yieldToUser()
         try checkUndisturbed()
     }
 
     /// 새 명령이 시작될 때: 사용자가 쓰고 있는 모니터를 본다.
     func observe() async throws -> (image: String?, text: String) { try await observe(frontDisplay()) }
+
+    /// 말이 끝나기 전에 화면을 미리 읽어 둔다.
+    func prepare() {
+        ahead = (Date(), Task { try await observe() })
+    }
+
+    /// 미리 읽은 화면이 아직 그대로면 그것을, 아니면 새로 읽은 것을 준다.
+    func prepared() async throws -> (image: String?, text: String) {
+        defer { ahead = nil }
+        if let ahead, Date().timeIntervalSince(ahead.at) < 1.5, let o = try? await ahead.work.value,
+           hands.lastUserPress < seenAt, front?.processIdentifier == seenApp, let d = shot?.display, !eyes.changed(d, since: ahead.at) {
+            return o
+        }
+        return try await observe()
+    }
+
+    /// Claude 를 거치지 않는 동작 하나.
+    func quick(_ step: [String: Any]) async throws -> [String: String]? {
+        actVoice = voiceCount
+        seenAt = Date()
+        seenApp = front?.processIdentifier
+        trace(try await run(step))
+        return await place()
+    }
+
+    var frontBundle: String { front?.bundleIdentifier ?? "" }
+    func hasApp(_ name: String) -> Bool { findApp(name) != nil }
 
     func observe(_ display: Display) async throws -> (image: String?, text: String) {
         seenAt = Date()
@@ -149,6 +202,7 @@ final class Operator {
     func act(_ args: [String: Any]) async throws -> Report {
         let steps = args["steps"] as? [[String: Any]] ?? []
         let voice = voiceCount
+        actVoice = voice
         let before = frontWindow()?.id
         var view = shot?.display ?? frontDisplay()
         touched = nil
@@ -252,7 +306,7 @@ final class Operator {
             if let risk = declared ?? Guard.text(text, bundle: bundle) { try await confirm(risk) }
             if !dryRun {
                 try await ready()
-                try await hands.type(text, softBreaks: Guard.isMessenger(bundle), check: checkUndisturbed)
+                try await hands.type(text, softBreaks: Guard.isMessenger(bundle), check: guardInput)
             }
             return "type \(text.count)자"
         case "key":
@@ -400,9 +454,9 @@ final class Operator {
         }
     }
 
-    private func openApp(_ name: String) async throws -> String {
+    private func findApp(_ name: String) -> URL? {
         let key = name.lowercased().replacingOccurrences(of: " ", with: "")
-        guard !key.isEmpty else { throw Failure("앱 이름이 없습니다.") }
+        guard !key.isEmpty else { return nil }
         func matches(_ s: String?) -> Bool { s?.lowercased().replacingOccurrences(of: " ", with: "") == key }
         let open = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
         var url = open.first { matches($0.localizedName) || matches($0.bundleURL?.deletingPathExtension().lastPathComponent) }?.bundleURL
@@ -414,7 +468,11 @@ final class Operator {
             }
             url = apps.first { matches($0.deletingPathExtension().lastPathComponent) || matches(FileManager.default.displayName(atPath: $0.path)) }
         }
-        guard let url else { throw Failure("'\(name)' 앱을 찾지 못했습니다.") }
+        return url
+    }
+
+    private func openApp(_ name: String) async throws -> String {
+        guard let url = findApp(name) else { throw Failure("'\(name)' 앱을 찾지 못했습니다.") }
         if dryRun { return "open_app \(url.lastPathComponent)" }
         let config = NSWorkspace.OpenConfiguration()
         config.activates = true

@@ -64,6 +64,8 @@ final class Eyes {
         for l in old { await l.stop() }
     }
 
+    func changed(_ d: Display, since: Date) -> Bool { lenses[d.id].map { $0.changed(since: since) } ?? true }
+
     private func lens(_ d: Display) -> Lens {
         if let l = lenses[d.id], l.display == d { return l }
         let l = Lens(d)
@@ -114,6 +116,8 @@ final class Lens: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
         stream = s
         running = true
     }
+
+    func changed(since: Date) -> Bool { queue.sync { lastChange > since } }
 
     func stop() async {
         running = false

@@ -4,7 +4,7 @@ import { index } from './guides.ts'
 import * as history from './history.ts'
 import { macServer, startTurn, whenForgotten } from './tools.ts'
 import { webHooks } from './web.ts'
-import { listen, send, settle, type Screen } from './wire.ts'
+import { listen, send, settle, type Place, type Screen } from './wire.ts'
 
 const MODEL = process.env.VOICE_PILOT_MODEL || 'claude-opus-5-5'
 // 화면 이미지가 쌓이면 느려지고 사용량이 늘어, 이만큼 쌓이면 쉬는 틈에 새 세션으로 바꾼다.
@@ -70,6 +70,22 @@ function closeTurn() {
   if (!entry.said || (!entry.did.length && !answer)) return
   recent.push({ ...entry, answer })
   if (recent.length > MEMORY_TURNS) recent.shift()
+  try {
+    history.add(entry)
+  } catch (e) {
+    console.error('작업 기록을 저장하지 못함:', e)
+  }
+}
+
+/** 앱이 바로 처리한 명령. 다음 말과 함께 알려 준다. */
+let asides: string[] = []
+function onNote(said: string, place?: Place) {
+  const where = place ? history.placeLine(place) : ''
+  const entry = { at: new Date().toISOString(), said, did: where ? [where] : [] }
+  recent.push(entry)
+  if (recent.length > MEMORY_TURNS) recent.shift()
+  asides.push(history.line(entry))
+  if (asides.length > 10) asides.shift()
   try {
     history.add(entry)
   } catch (e) {
@@ -188,6 +204,7 @@ function renew() {
   const old = inbox
   renewSoon = false
   carryOver = pastText()
+  asides = []
   open()
   old.close()
 }
@@ -200,7 +217,9 @@ function onUser(text: string, screen: Screen) {
   // 바뀌었을 때만 다시 알려 준다.
   const known = guides === shownIndex ? '' : `[익힌 사용법 목록]\n${guides || '없음'}\n\n`
   shownIndex = guides
-  const body = `${carryOver}${known}[지금] ${new Date().toLocaleString('sv-SE')}\n\n[사용자의 말]\n${text}\n\n[현재 화면]\n${screen.text}`
+  const done = asides.length ? `[앱이 바로 처리한 명령. 이미 끝났다]\n${asides.join('\n')}\n\n` : ''
+  asides = []
+  const body = `${carryOver}${done}${known}[지금] ${new Date().toLocaleString('sv-SE')}\n\n[사용자의 말]\n${text}\n\n[현재 화면]\n${screen.text}`
   carryOver = ''
   saids.push(text)
   inbox.push({
@@ -231,8 +250,10 @@ listen((m) => {
   switch (m.t) {
     case 'user': return onUser(m.text, m.screen)
     case 'result': return settle(m)
+    case 'note': return onNote(m.said, m.place)
     case 'forget':
       recent = []
+      asides = []
       if (unanswered > 0) {
         forgetting = true
         renewSoon = true

@@ -88,8 +88,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.ears.muted = on
             self?.refresh(speaking: on)
         }
+        ears.onPause = { [weak self] in
+            guard let self, !self.busy, self.answer == nil else { return }
+            self.op.prepare()
+        }
         ears.onPartial = { [weak self] t in self?.partial(t) }
-        ears.onUtterance = { [weak self] t in self?.utterance(t) }
+        ears.onUtterance = { [weak self] t in self?.utterance(t, spoken: true) }
         model.onStop = { [weak self] in self?.stopAll() }
         model.onAnswer = { [weak self] ok in self?.reply(ok) }
         model.onToggle = { [weak self] in self?.toggleListening() }
@@ -119,11 +123,20 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if busy || answer != nil, Phrases.isStop(text) {
             probe?.log("정지로 들음: \(text)")
             stopAll()
+        } else if busy, answer == nil, !Phrases.isChatter(text) {
+            op.hold()
         }
     }
 
-    func utterance(_ text: String) {
-        probe?.log("들음: \(text)")
+    /// 점검 기록용: 말이 끝난 뒤 지난 시간.
+    private var sinceVoice: String {
+        let v = ears.lastVoice
+        return v == .distantPast ? "" : String(format: " (말 끝난 뒤 %.2f초)", Date().timeIntervalSince(v))
+    }
+
+    func utterance(_ text: String, spoken: Bool = false) {
+        defer { op.release() }
+        probe?.log("들음: \(text)" + sinceVoice)
         model.heard = text
         if Phrases.isStop(text) {
             if busy || answer != nil { stopAll() }
@@ -143,7 +156,44 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             spawn { try? await self.op.quickScroll(down: down) }
             return
         }
+        // 비서가 물어본 뒤라면 짧은 말도 대답일 수 있다.
+        if spoken, answer == nil, !model.reply.contains("?"), Phrases.isChatter(text) {
+            probe?.log("혼잣말로 보고 넘김")
+            return
+        }
+        if !busy, let step = Phrases.instant(text, app: op.hasApp, browser: Self.browsers.contains(op.frontBundle)) {
+            return instant(text, step)
+        }
+        askClaude(text)
+    }
+
+    private static let browsers: Set = ["com.google.Chrome", "com.apple.Safari", "company.thebrowser.Browser", "com.microsoft.edgemac", "org.mozilla.firefox", "com.brave.Browser"]
+
+    /// 뜻이 하나뿐인 짧은 명령은 바로 한다. 안 되면 Claude 에게 넘긴다.
+    private func instant(_ text: String, _ step: [String: Any]) {
+        model.reply = ""
+        setBusy(true)
+        spawn {
+            // 두뇌가 모르는 일이라 끝났다는 소식이 오지 않는다. 정지 상태를 여기서 푼다.
+            defer { self.stopping = false }
+            do {
+                let place = try await self.op.quick(step)
+                self.probe?.log("바로 실행함" + self.sinceVoice)
+                self.brain.note(text, place: place)
+                self.setBusy(false)
+                self.probe?.finish("바로 실행함", failed: false)
+            } catch is CancellationError {
+                self.setBusy(false)
+            } catch {
+                self.probe?.log("바로 실행하지 못함: \(error.localizedDescription)")
+                self.askClaude(text)
+            }
+        }
+    }
+
+    private func askClaude(_ text: String) {
         guard brain.running else {
+            setBusy(false)
             show("Claude 와 연결돼 있지 않습니다. 메뉴에서 토큰을 확인해 주세요.")
             return
         }
@@ -153,10 +203,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setBusy(true)
         Task {
             do {
-                let o = try await op.observe()
+                let o = try await op.prepared()
                 var screen: [String: Any] = ["text": o.text]
                 screen["image"] = o.image
                 brain.user(text, screen: screen)
+                probe?.log("Claude 에 보냄" + sinceVoice)
             } catch {
                 show(error.localizedDescription)
                 setBusy(false)
@@ -210,6 +261,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func perform(_ id: Int, _ name: String, _ args: [String: Any]) {
         guard !stopping else { return brain.result(id: id, text: "사용자가 멈췄다.", image: nil, error: true) }
         probe?.log("\(name) \(Probe.json(args))")
+        probe?.log("첫 조작 도착" + sinceVoice)
         // 혼잣말에는 읽던 답을 지우지 않도록, 실제로 일을 시작할 때 지운다.
         model.reply = ""
         note.close()
@@ -534,6 +586,51 @@ enum Phrases {
         if fits(t, subject + "(?:꺼|끄기|끄자)" + ending) || fits(t, opening + "(?:소리내서|소리로)?(?:읽지마|읽어주지마|말하지마)(?:세요|요)?") { return false }
         if fits(t, subject + "(?:켜|켜기|켜자)" + ending) || fits(t, opening + "소리(?:내서|로)(?:읽어|말해|답해)" + ending) { return true }
         return nil
+    }
+
+    static func hasNumber(_ s: String) -> Bool {
+        if s.contains(where: \.isNumber) || ["곱하", "나누", "더하", "빼기", "퍼센트"].contains(where: s.contains) { return true }
+        return s.split(separator: " ").contains { w in
+            w.range(of: "^[영공일이삼사오육칠팔구십백천만억]+(?:하기|원|시|분|개|번|월|일|년|명|장|쪽)?(?:에|을|를|은|는|부터|까지|으로|로)?$", options: .regularExpression) != nil && w != "이" && w != "일"
+        }
+    }
+
+    /// 시키는 말이나 묻는 말이 끝맺어졌는지. 이어지는 "~하고", "~해서"는 끝이 아니다.
+    static func soundsComplete(_ s: String) -> Bool {
+        let t = bare(s)
+        guard t.count >= 4 else { return isStop(s) || answer(s) != nil }
+        return ["줘", "줘요", "주세요", "줄래", "줄래요", "봐", "봐요", "해라", "할까", "있어", "뭐야", "뭐지", "얼마야", "인가요", "나요", "까요", "승인"].contains(where: t.hasSuffix)
+    }
+
+    /// 누가 들어도 비서에게 시키는 말이 아닌 감탄과 인사만. 조금이라도 다른 말이 섞이면 Claude 가 판단한다.
+    static func isChatter(_ s: String) -> Bool {
+        let adverb = "(?:진짜|정말|너무|엄청|되게|오늘|이거|이게|아주|참)*"
+        let sigh = "아|어|오|와|우와|음|야|에이|아이고|헐|대박|이야|네|예|응|그래|그렇죠|그렇지|그쵸|그치|맞아|맞아요|맞죠|깜짝이야"
+        let mood = "피곤하다|피곤하네|졸리다|졸려|배고프다|배고파|힘들다|덥다|춥다|신기하다|신기하네|신기하네요|신기하죠|재밌다|재밌네|재밌네요|대단하다|대단하네|대단하네요|좋네|좋네요|좋다|안녕하세요|여러분|여러분안녕하세요|감사합니다|고마워|고마워요|수고했어|수고하셨습니다"
+        return fits(bare(s), "(?:\(sigh)|\(adverb)(?:\(mood)))+")
+    }
+
+    private static let nicknames = ["크롬": "Google Chrome", "구글크롬": "Google Chrome", "카톡": "KakaoTalk", "카카오톡": "KakaoTalk", "슬랙": "Slack",
+                                    "엑셀": "Microsoft Excel", "워드": "Microsoft Word", "파워포인트": "Microsoft PowerPoint", "파인더": "Finder", "터미널": "Terminal"]
+    /// 앱 이름이면서 흔한 낱말. "음악 켜 줘"는 앱을 열라는 뜻이 아닐 수 있다.
+    private static let commonWords: Set = ["음악", "사진", "메일", "지도", "시계", "도서", "홈", "날씨", "메시지", "연락처", "주식", "뉴스", "전화", "게임", "팁", "암호", "메모", "미리알림", "캘린더", "단축어", "미리보기", "tv", "화면공유"]
+
+    /// Claude 에게 묻지 않고 바로 해도 되는 명령.
+    static func instant(_ s: String, app: (String) -> Bool, browser: Bool) -> [String: Any]? {
+        let t = bare(s).lowercased()
+        if browser {
+            if fits(t, opening + "새탭(?:을|하나|하나만)?(?:열어|만들어|띄워)" + ending) { return ["action": "key", "keys": "cmd+t"] }
+            if fits(t, opening + "(?:뒤로(?:가|가기)|이전페이지(?:로)?(?:가)?)" + ending) { return ["action": "key", "keys": "cmd+["] }
+            if fits(t, opening + "(?:페이지)?새로고침" + ending) { return ["action": "key", "keys": "cmd+r"] }
+        }
+        guard let verb = t.range(of: "(?:좀|을|를)?(?:열어|켜|실행해|실행시켜|띄워)" + ending + "$", options: .regularExpression) else { return nil }
+        var name = String(t[..<verb.lowerBound])
+        for word in ["이제", "일단", "그럼", "자"] where name.hasPrefix(word) && !app(name) { name.removeFirst(word.count) }
+        let explicit = name.hasSuffix("앱")
+        if explicit { name.removeLast() }
+        if commonWords.contains(name), !explicit { return nil }
+        let real = nicknames[name] ?? name
+        return app(real) ? ["action": "open_app", "name": real] : nil
     }
 
     static func scroll(_ s: String) -> Bool? {

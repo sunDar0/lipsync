@@ -98,6 +98,12 @@ final class Brain {
     }
 
     func user(_ text: String, screen: [String: Any]) { send(["t": "user", "text": text, "screen": screen]) }
+    /// 앱이 직접 처리한 일을 알려 기억하게 한다.
+    func note(_ said: String, place: [String: String]?) {
+        var m: [String: Any] = ["t": "note", "said": said]
+        m["place"] = place
+        send(m)
+    }
     func forget() { send(["t": "forget"]) }
     func interrupt() { send(["t": "interrupt"]) }
     func result(id: Int, text: String, image: String?, error: Bool, place: [String: String]? = nil) {
