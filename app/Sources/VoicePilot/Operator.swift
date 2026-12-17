@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 
 /// 모델이 보낸 단계를 실제 조작으로 바꾼다. 누르기 직전에 대상이 그대로인지 다시 확인한다.
 @MainActor
@@ -32,7 +33,12 @@ final class Operator {
         var text: String
         var image: String?
         var failed = false
+        /// 조작이 끝났을 때 앞에 있던 앱, 창, 문서. 작업 기록에 남긴다.
+        var place: [String: String]?
     }
+
+    private var seenAt = Date.distantPast
+    private var seenApp: pid_t?
 
     private var front: NSRunningApplication? {
         if let a = NSWorkspace.shared.frontmostApplication, a.processIdentifier != getpid() { lastApp = a }
@@ -71,10 +77,28 @@ final class Operator {
             ?? CGEvent(source: nil).flatMap { Display.containing($0.location) } ?? .main
     }
 
+    /// 마지막으로 화면을 본 뒤 사용자가 끼어들었거나 앞쪽 앱이 바뀌었으면 입력을 보내지 않는다.
+    private func checkUndisturbed() throws {
+        if hands.lastUserPress > seenAt {
+            throw Failure("사용자가 직접 마우스나 키보드를 눌러서 멈췄다. 새 화면에서 달라진 것을 확인하고 이어 간다.")
+        }
+        if let seenApp, let now = front, now.processIdentifier != seenApp {
+            throw Failure("앞쪽 앱이 '\(now.localizedName ?? "다른 앱")' 로 바뀌어서 멈췄다. 새 화면을 확인하고 원래 앱으로 돌아가 이어 간다.")
+        }
+    }
+
+    private func ready() async throws {
+        try checkUndisturbed()
+        try await hands.yieldToUser()
+        try checkUndisturbed()
+    }
+
     /// 새 명령이 시작될 때: 사용자가 쓰고 있는 모니터를 본다.
     func observe() async throws -> (image: String?, text: String) { try await observe(frontDisplay()) }
 
     func observe(_ display: Display) async throws -> (image: String?, text: String) {
+        seenAt = Date()
+        seenApp = front?.processIdentifier
         let all = windows()
         let active = frontWindow()
         async let picture = eyes.shot(display)
@@ -147,6 +171,7 @@ final class Operator {
                 if i < steps.count - 1 { await eyes.settle(quiet: 0.08, first: 0.08, limit: 0.5) }
                 trace(String(format: "%@: 실행 %.2f초, 대기 %.2f초", done, ran.timeIntervalSince(begin), Date().timeIntervalSince(ran)))
                 log.append("\(i + 1). 완료 \(done)")
+                seenApp = front?.processIdentifier
                 // 닫고 나면 탭과 창의 자리가 밀린다. 안 보고 이어 가면 엉뚱한 것을 닫는다.
                 if i < steps.count - 1, closes(s) {
                     log.append("\(i + 2)번부터 실행하지 않음: 닫은 뒤에는 자리가 바뀐다. 새 화면에서 다음 대상을 확인하고 이어 간다.")
@@ -160,12 +185,16 @@ final class Operator {
                 break
             }
         }
+        if hands.lastUserPress > seenAt {
+            onStep("직접 쓰시는 동안 기다리는 중")
+            do { try await hands.yieldToUser(limit: 30) } catch let e as Failure { log.append(e.localizedDescription) }
+        }
         await eyes.settle()
         try Task.checkCancellation()
         // 창이 늦게 뜨는 앱이 있어 한 번 더 확인한다.
         if let now = frontWindow(), now.id != before, let d = Display.holding(now.frame) { view = d }
         let o = try await observe(view)
-        return Report(text: log.joined(separator: "\n") + "\n\n[현재 화면]\n" + o.text, image: o.image, failed: failed)
+        return Report(text: log.joined(separator: "\n") + "\n\n[현재 화면]\n" + o.text, image: o.image, failed: failed, place: await place())
     }
 
     /// 모델을 거치지 않는 즉시 스크롤.
@@ -199,7 +228,7 @@ final class Operator {
             touched = Display.containing(p)
             clearWay(p)
             onPoint(p)
-            if !dryRun { try await hands.click(p, right: right, count: Int(number(s["count"]) ?? 1)) }
+            if !dryRun { try await ready(); try await hands.click(p, right: right, count: Int(number(s["count"]) ?? 1)) }
             return "click '\(label.isEmpty ? names.first ?? "이름 없음" : label)'"
         case "point":
             let (p, label) = try await locate(s, strict: false)
@@ -214,19 +243,22 @@ final class Operator {
             if let risk = declared ?? Guard.click(names: [item.path.components(separatedBy: " > ").last ?? ""], bundle: app.bundleIdentifier ?? "") {
                 try await confirm(risk)
             }
-            if !dryRun { try await elements.press(item) }
+            if !dryRun { try await ready(); try await elements.press(item) }
             return "menu \(item.path)"
         case "type":
             let text = s["text"] as? String ?? ""
             let bundle = front?.bundleIdentifier ?? ""
             if await elements.focusIsSecure() { throw Failure("비밀번호 입력란입니다. 사용자가 직접 입력해야 합니다.") }
             if let risk = declared ?? Guard.text(text, bundle: bundle) { try await confirm(risk) }
-            if !dryRun { try await hands.type(text, softBreaks: Guard.isMessenger(bundle)) }
+            if !dryRun {
+                try await ready()
+                try await hands.type(text, softBreaks: Guard.isMessenger(bundle), check: checkUndisturbed)
+            }
             return "type \(text.count)자"
         case "key":
             let combo = Hands.parse(s["keys"] as? String ?? "")
             if let risk = declared ?? Guard.key(Set(combo), bundle: front?.bundleIdentifier ?? "") { try await confirm(risk) }
-            if !dryRun { try await hands.press(combo) }
+            if !dryRun { try await ready(); try await hands.press(combo) }
             return "key \(combo.joined(separator: "+"))"
         case "scroll":
             let view = shot?.display ?? frontDisplay()
@@ -240,7 +272,7 @@ final class Operator {
             case "right": (-size, 0)
             default: (0, -size)
             }
-            if !dryRun { try await hands.scroll(at: p, dx: dx, dy: dy) }
+            if !dryRun { try await ready(); try await hands.scroll(at: p, dx: dx, dy: dy) }
             return "scroll \(d)"
         case "drag":
             if let declared { try await confirm(declared) }
@@ -250,7 +282,7 @@ final class Operator {
             touched = Display.containing(b)
             clearWay(a)
             clearWay(b)
-            if !dryRun { try await hands.drag(from: a, to: b) }
+            if !dryRun { try await ready(); try await hands.drag(from: a, to: b) }
             return "drag"
         case "open_app":
             return try await openApp(s["name"] as? String ?? "")
@@ -265,12 +297,41 @@ final class Operator {
                 try await waitForPage(after: old)
             }
             return "open_url \(url.host() ?? "")"
+        case "open_file":
+            let url = try openFile(s["path"] as? String ?? "")
+            if !dryRun {
+                let old = frontWindow().map { "\($0.id)\($0.title)" }
+                guard NSWorkspace.shared.open(url) else { throw Failure("파일을 열지 못했습니다: \(url.lastPathComponent)") }
+                try await waitForPage(after: old)
+            }
+            return "open_file \(url.lastPathComponent)"
         case "wait":
             try await Task.sleep(for: .milliseconds(Int(number(s["ms"]) ?? 500)))
             return "wait"
         default:
             throw Failure("모르는 동작입니다.")
         }
+    }
+
+    private func place() async -> [String: String]? {
+        guard !dryRun, let app = front else { return nil }
+        let d = await elements.document(pid: app.processIdentifier)
+        return ["app": app.localizedName ?? "", "window": d.window, "document": d.document]
+    }
+
+    /// 문서와 폴더만 연다. 실행되는 파일은 열지 않는다.
+    private func openFile(_ raw: String) throws -> URL {
+        let url = URL(filePath: (raw as NSString).expandingTildeInPath).resolvingSymlinksInPath()
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            throw Failure("그 자리에 파일이 없습니다. 옮겼거나 이름이 바뀌었을 수 있습니다: \(url.lastPathComponent)")
+        }
+        let type = try url.resourceValues(forKeys: [.contentTypeKey]).contentType
+        let runs: [UTType] = [.executable, .script, .application, .diskImage]
+        let blocked: Set = ["command", "tool", "terminal", "workflow", "pkg", "mpkg", "mobileconfig", "shortcut", "jar", "webloc", "inetloc", "fileloc", "scpt", "action", "prefpane"]
+        if blocked.contains(url.pathExtension.lowercased()) || runs.contains(where: { type?.conforms(to: $0) == true }) {
+            throw Failure("실행되는 파일은 열지 않습니다: \(url.lastPathComponent)")
+        }
+        return url
     }
 
     private func closes(_ s: [String: Any]) -> Bool {
@@ -378,6 +439,7 @@ final class Operator {
         case "drag": "끌어 옮기는 중"
         case "open_app": "여는 중 \(what)"
         case "open_url": "여는 중 \(s["url"] as? String ?? "")"
+        case "open_file": "여는 중 \(((s["path"] as? String ?? "") as NSString).lastPathComponent)"
         default: "기다리는 중"
         }
     }

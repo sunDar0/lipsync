@@ -225,7 +225,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 default: try await self.op.look(args)
                 }
                 self.probe?.log(String(r.text.prefix(400)))
-                self.brain.result(id: id, text: r.text, image: r.image, error: r.failed)
+                self.brain.result(id: id, text: r.text, image: r.image, error: r.failed, place: r.place)
             } catch is CancellationError {
                 self.brain.result(id: id, text: "사용자가 멈췄다.", image: nil, error: true)
             } catch {
@@ -368,6 +368,26 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         show("토큰을 지우고 연결을 끊었습니다.")
     }
 
+    @objc private func openHistory() {
+        try? FileManager.default.createDirectory(at: Brain.history, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        NSWorkspace.shared.open(Brain.history)
+    }
+
+    @objc private func clearHistory() {
+        let alert = NSAlert()
+        alert.messageText = "작업 기록을 모두 지울까요?"
+        alert.informativeText = "최근 30일 동안 시킨 말과 연 앱, 파일, 주소의 기록을 지웁니다. 되돌릴 수 없습니다. 익힌 사용법은 그대로 둡니다."
+        alert.addButton(withTitle: "지우기")
+        alert.addButton(withTitle: "취소")
+        NSApp.activate()
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        do {
+            if FileManager.default.fileExists(atPath: Brain.history.path) { try FileManager.default.removeItem(at: Brain.history) }
+            brain.forget()
+            show("작업 기록을 모두 지웠습니다.")
+        } catch { show("작업 기록을 지우지 못했습니다: \(error.localizedDescription)") }
+    }
+
     // MARK: - 메뉴, 단축키, 권한
 
     private func buildMenus() {
@@ -406,6 +426,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add("토큰 지우기", #selector(deleteToken))
         add("다시 연결", #selector(reconnect))
         add("익힌 사용법 보기", #selector(openGuides))
+        add("작업 기록 보기", #selector(openHistory))
+        add("작업 기록 지우기…", #selector(clearHistory))
         add("권한 설정 열기", #selector(openPrivacy))
         menu.addItem(.separator())
         add("종료", #selector(quit))

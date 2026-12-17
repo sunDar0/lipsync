@@ -1,10 +1,11 @@
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
 import * as guides from './guides.ts'
+import * as history from './history.ts'
 import { callApp, send, type AppTool } from './wire.ts'
 
 const step = z.object({
-  action: z.enum(['click', 'point', 'menu', 'type', 'key', 'scroll', 'drag', 'open_app', 'open_url', 'wait']),
+  action: z.enum(['click', 'point', 'menu', 'type', 'key', 'scroll', 'drag', 'open_app', 'open_url', 'open_file', 'wait']),
   target: z.number().int().optional().describe('click, point, scroll: 최근 요소 목록의 번호'),
   x: z.number().optional().describe('click, point, scroll, drag 시작점: 이미지 픽셀 좌표'),
   y: z.number().optional(),
@@ -17,7 +18,7 @@ const step = z.object({
   direction: z.enum(['up', 'down', 'left', 'right']).optional(),
   amount: z.number().min(0.1).max(10).optional().describe('scroll: 화면 높이의 배수. 기본 0.7'),
   app: z.string().optional().describe('click: 앞쪽 앱이 아닌 다른 앱의 창을 좌표로 누를 때 그 앱 이름'),
-  path: z.string().optional().describe('menu: 앞쪽 앱의 메뉴를 열지 않고 바로 실행한다. 예: 파일 > 내보내기'),
+  path: z.string().optional().describe('menu: 앞쪽 앱의 메뉴를 열지 않고 바로 실행한다. 예: 파일 > 내보내기. open_file: 열 문서나 폴더의 전체 경로'),
   name: z.string().optional().describe('open_app: 앱 이름. click: 누르려는 대상의 이름'),
   url: z.string().optional(),
   ms: z.number().int().min(50).max(5000).optional(),
@@ -26,13 +27,34 @@ const step = z.object({
 
 /** 이번 일에서 실제로 성공한 조작이 있었는지. 해 보지 않은 방법은 저장하지 못하게 한다. */
 let acted = false
-export function startTurn() {
+/** 이번 일에서 거쳐 간 자리와 실행한 메뉴. 입력한 글의 내용은 담지 않는다. */
+let did: string[] = []
+export function startTurn(): string[] {
+  const done = did
   acted = false
+  did = []
+  return done
+}
+
+function note(line: string) {
+  if (line && did.at(-1) !== line && did.length < 12) did.push(line)
+}
+
+let onForget: (gone: ((e: history.Entry) => boolean) | null) => void = () => {}
+export function whenForgotten(f: typeof onForget) {
+  onForget = f
 }
 
 async function forward(name: AppTool, args: unknown) {
   const r = await callApp(name, args)
-  if (name === 'act' && !r.error) acted = true
+  if (name === 'act') {
+    if (!r.error) {
+      acted = true
+      for (const s of (args as { steps: { action: string; path?: string }[] }).steps)
+        if (s.action === 'menu' && s.path) note(`메뉴 ${s.path}`)
+    }
+    if (r.place) note(history.placeLine(r.place))
+  }
   const content: ({ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string })[] =
     [{ type: 'text', text: r.text }]
   if (r.image) content.push({ type: 'image', data: r.image, mimeType: 'image/jpeg' })
@@ -117,6 +139,42 @@ export const macServer = createSdkMcpServer({
       '사용자가 잊으라고 한 사용법을 지운다.',
       { id: z.string() },
       async ({ id }) => local(() => guides.remove(id)),
+    ),
+    tool(
+      'recall',
+      '지난 30일 동안 시킨 말과 한 일, 열었던 앱과 파일과 주소의 기록을 찾는다.',
+      {
+        query: z.string().optional().describe('이 낱말들 중 하나라도 들어간 기록만'),
+        date: z.string().regex(/^\d{4}-\d\d-\d\d$/).optional().describe('그날 기록만. 예: 2026-01-31'),
+      },
+      async ({ query, date }) =>
+        local(() => {
+          send({ t: 'step', text: '지난 기록을 찾는 중' })
+          return history.search(query, date)
+        }),
+    ),
+    tool(
+      'forget_history',
+      '사용자가 지우라고 한 작업 기록을 지운다. 되돌릴 수 없다.',
+      {
+        all: z.boolean().optional().describe('전부 지우라고 분명히 말했을 때만 true'),
+        date: z.string().regex(/^\d{4}-\d\d-\d\d$/).optional().describe('그날 기록만'),
+        query: z.string().min(2).optional().describe('이 글이 그대로 들어간 기록만. date 와 함께 주면 둘 다 맞는 것만'),
+      },
+      async ({ all, date, query }) =>
+        local(() => {
+          if (all) {
+            history.clear()
+            onForget(null)
+            return '기록을 모두 지웠다.'
+          }
+          if (!date && !query) throw new Error('무엇을 지울지 정하지 않았다.')
+          const match = (e: history.Entry) =>
+            (!date || history.isOn(date)(e)) && (!query || `${e.said} ${e.did.join(' ')}`.toLowerCase().includes(query.toLowerCase()))
+          const n = history.forget(match)
+          onForget(match)
+          return `${n}건을 지웠다.`
+        }),
     ),
   ],
 })

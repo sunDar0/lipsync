@@ -14,6 +14,8 @@ final class Brain {
     static let home = URL.applicationSupportDirectory.appending(path: "VoicePilot")
     /// 익힌 사용법이 쌓이는 곳.
     static let guides = home.appending(path: "guides")
+    /// 시킨 말과 한 일이 30일 동안 남는 곳.
+    static let history = home.appending(path: "history")
 
     var onEvent: (Event) -> Void = { _ in }
     private var process: Process?
@@ -39,6 +41,7 @@ final class Brain {
         env["CLAUDE_CODE_OAUTH_TOKEN"] = nil
         for k in env.keys where k == "CLAUDECODE" || k.hasPrefix("CLAUDE_CODE_") { env[k] = nil }
         if env["VOICE_PILOT_GUIDES"] == nil { env["VOICE_PILOT_GUIDES"] = Self.guides.path }
+        if env["VOICE_PILOT_HISTORY"] == nil { env["VOICE_PILOT_HISTORY"] = Self.history.path }
         if let token {
             env["CLAUDE_CODE_OAUTH_TOKEN"] = token
             env["CLAUDE_CONFIG_DIR"] = home.appending(path: "claude").path
@@ -95,10 +98,12 @@ final class Brain {
     }
 
     func user(_ text: String, screen: [String: Any]) { send(["t": "user", "text": text, "screen": screen]) }
+    func forget() { send(["t": "forget"]) }
     func interrupt() { send(["t": "interrupt"]) }
-    func result(id: Int, text: String, image: String?, error: Bool) {
+    func result(id: Int, text: String, image: String?, error: Bool, place: [String: String]? = nil) {
         var m: [String: Any] = ["t": "result", "id": id, "text": text, "error": error]
         m["image"] = image
+        m["place"] = place
         send(m)
     }
 

@@ -1,14 +1,15 @@
 import { query, type Query, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { IGNORE, SYSTEM_PROMPT } from './prompt.ts'
 import { index } from './guides.ts'
-import { macServer, startTurn } from './tools.ts'
+import * as history from './history.ts'
+import { macServer, startTurn, whenForgotten } from './tools.ts'
 import { webHooks } from './web.ts'
 import { listen, send, settle, type Screen } from './wire.ts'
 
 const MODEL = process.env.VOICE_PILOT_MODEL || 'claude-opus-5-5'
 // 화면 이미지가 쌓이면 느려지고 사용량이 늘어, 이만큼 쌓이면 쉬는 틈에 새 세션으로 바꾼다.
 const MAX_IMAGES = 40
-const MEMORY_LINES = 16
+const MEMORY_TURNS = 15
 
 /** 실행 중에도 새 메시지를 밀어 넣을 수 있는 입력 흐름. */
 class Inbox implements AsyncIterable<SDKUserMessage> {
@@ -40,10 +41,45 @@ class Inbox implements AsyncIterable<SDKUserMessage> {
   }
 }
 
-const recent: string[] = []
-function remember(line: string) {
-  recent.push(line)
-  if (recent.length > MEMORY_LINES) recent.shift()
+/** 새 세션에 넘길 최근 일. 비서의 답은 실행 중에만 기억하고 파일에는 남기지 않는다. */
+let recent: (history.Entry & { answer?: string })[] = []
+let saids: string[] = []
+let answers: string[] = []
+let forgetting = false
+let renewSoon = false
+
+function loadRecent() {
+  try {
+    history.prune()
+    recent = history.all().slice(-MEMORY_TURNS)
+  } catch (e) {
+    console.error('작업 기록을 읽지 못함:', e)
+  }
+}
+
+/** 한 명령이 끝났을 때 기록한다. 혼잣말로 보고 넘긴 말은 남기지 않는다. */
+function closeTurn() {
+  const entry = { at: new Date().toISOString(), said: saids.join(' / '), did: startTurn() }
+  const answer = answers.join(' ')
+  saids = []
+  answers = []
+  if (forgetting) {
+    forgetting = false
+    return
+  }
+  if (!entry.said || (!entry.did.length && !answer)) return
+  recent.push({ ...entry, answer })
+  if (recent.length > MEMORY_TURNS) recent.shift()
+  try {
+    history.add(entry)
+  } catch (e) {
+    console.error('작업 기록을 저장하지 못함:', e)
+  }
+}
+
+function pastText(): string {
+  if (!recent.length) return ''
+  return `[지난 기록]\n${recent.map((e) => history.line(e) + (e.answer ? ` | 비서의 답: ${e.answer.slice(0, 300)}` : '')).join('\n')}\n\n`
 }
 
 let inbox: Inbox
@@ -92,7 +128,7 @@ function open() {
 }
 
 function say(text: string) {
-  remember(`비서: ${text}`)
+  answers.push(text)
   send({ t: 'say', text })
 }
 
@@ -113,17 +149,19 @@ async function read(current: Query) {
           const text = block.text.replaceAll(IGNORE, '').trim()
           if (!text) continue
           // 조작 직전에 새어 나온 영어 혼잣말일 수 있다. 뒤에 조작이 없을 때만 답으로 본다.
-          if (/[가-힣]/.test(text)) say(text)
+          const korean = text.match(/[가-힣]/g)?.length ?? 0
+          const latin = text.match(/[a-z]/gi)?.length ?? 0
+          if (korean > latin) say(text)
           else held = text
         }
       } else if (m.type === 'result') {
         unanswered = 0
         if (held) say(held)
         held = ''
-        startTurn()
+        closeTurn()
         if (m.subtype === 'error_max_turns') send({ t: 'say', text: '너무 오래 걸려서 여기서 멈췄습니다.' })
         send({ t: 'idle' })
-        if (images >= MAX_IMAGES) renew()
+        if (renewSoon || images >= MAX_IMAGES) renew()
       }
     }
   } catch (e) {
@@ -132,6 +170,7 @@ async function read(current: Query) {
     send({ t: 'error', message, auth: /auth|401|token/i.test(message) })
     send({ t: 'idle' })
     unanswered = 0
+    closeTurn()
     renew()
   }
 }
@@ -147,7 +186,8 @@ function describe(error: string): string {
 
 function renew() {
   const old = inbox
-  carryOver = recent.length ? `[이전 대화 요약]\n${recent.join('\n')}\n\n` : ''
+  renewSoon = false
+  carryOver = pastText()
   open()
   old.close()
 }
@@ -160,9 +200,9 @@ function onUser(text: string, screen: Screen) {
   // 바뀌었을 때만 다시 알려 준다.
   const known = guides === shownIndex ? '' : `[익힌 사용법 목록]\n${guides || '없음'}\n\n`
   shownIndex = guides
-  const body = `${carryOver}${known}[사용자의 말]\n${text}\n\n[현재 화면]\n${screen.text}`
+  const body = `${carryOver}${known}[지금] ${new Date().toLocaleString('sv-SE')}\n\n[사용자의 말]\n${text}\n\n[현재 화면]\n${screen.text}`
   carryOver = ''
-  remember(`사용자: ${text}`)
+  saids.push(text)
   inbox.push({
     type: 'user',
     parent_tool_use_id: null,
@@ -178,11 +218,26 @@ function onUser(text: string, screen: Screen) {
   })
 }
 
+whenForgotten((gone) => {
+  recent = gone ? recent.filter((e) => !gone(e)) : []
+  forgetting = true
+  // 이 세션이 아직 기억하고 있으므로 끝나는 대로 새로 시작한다.
+  renewSoon = true
+})
+loadRecent()
+carryOver = pastText()
 open()
 listen((m) => {
   switch (m.t) {
     case 'user': return onUser(m.text, m.screen)
     case 'result': return settle(m)
+    case 'forget':
+      recent = []
+      if (unanswered > 0) {
+        forgetting = true
+        renewSoon = true
+      } else renew()
+      return
     case 'interrupt':
       if (unanswered > 0) session.interrupt().catch((e) => console.error('중단 실패:', e))
   }

@@ -21,6 +21,16 @@ actor Elements {
         var items: [Item] = []
     }
 
+    /// 앞쪽 창이 보여 주는 파일 경로나 웹 주소. 모르면 빈 글.
+    func document(pid: pid_t) -> (window: String, document: String) {
+        let root = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(root, 0.25)
+        guard let w = Self.element(root, kAXFocusedWindowAttribute) ?? Self.element(root, kAXMainWindowAttribute) else { return ("", "") }
+        let raw = Self.string(w, kAXDocumentAttribute)
+        let url = URL(string: raw)
+        return (Self.string(w, kAXTitleAttribute), url?.isFileURL == true ? url!.path(percentEncoded: false) : raw)
+    }
+
     private static let maxItems = 140
     private static let budget: TimeInterval = 0.45
     private static let roles: [String: String] = [

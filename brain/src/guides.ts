@@ -22,7 +22,7 @@ export type Draft = Pick<Guide, 'app' | 'title' | 'steps' | 'caution' | 'source'
 const folder = process.env.VOICE_PILOT_GUIDES || join(homedir(), 'Library/Application Support/VoicePilot/guides')
 const MAX_GUIDES = 300
 
-const PRIVATE: [RegExp, string][] = [
+export const PRIVATE: [RegExp, string][] = [
   [/[\w.+-]+@[\w-]+\.[\w.]+/, '이메일 주소'],
   [/\d[\d -]{7,}\d/, '전화번호나 계좌번호 같은 긴 숫자'],
   [/\b(sk|pk|ghp|xox[bp])[-_][\w-]{10,}/, '인증 키'],

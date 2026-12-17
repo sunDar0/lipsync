@@ -4,9 +4,13 @@ export type AppTool = 'act' | 'look' | 'menus'
 
 export interface Screen { image?: string; text: string }
 
+/** 조작이 끝났을 때 앞에 있던 창. document 는 파일 경로나 웹 주소. */
+export interface Place { app: string; window: string; document: string }
+
 export type FromApp =
   | { t: 'user'; text: string; screen: Screen }
-  | { t: 'result'; id: number; text: string; image?: string; error?: boolean }
+  | { t: 'result'; id: number; text: string; image?: string; error?: boolean; place?: Place }
+  | { t: 'forget' }
   | { t: 'interrupt' }
 
 export type ToApp =

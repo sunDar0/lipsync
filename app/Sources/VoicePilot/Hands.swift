@@ -7,21 +7,27 @@ final class Hands {
     nonisolated static let mark: Int64 = 0x5650_494C
     private let source = CGEventSource(stateID: .combinedSessionState)
     private var lastUserMove = Date.distantPast
+    /// 사용자가 마지막으로 글쇠나 마우스 버튼을 누른 때. 커서나 앞쪽 창이 바뀌었을 수 있다는 뜻이다.
+    private(set) var lastUserPress = Date.distantPast
     private var monitors: [Any] = []
 
     func watchUser() {
-        let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDown, .leftMouseDragged, .rightMouseDown, .scrollWheel]
+        let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDown, .leftMouseDragged, .rightMouseDown, .scrollWheel, .keyDown]
         if let m = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] e in
             guard e.cgEvent?.getIntegerValueField(.eventSourceUserData) != Hands.mark else { return }
-            MainActor.assumeIsolated { self?.lastUserMove = Date() }
+            let pressed = [.leftMouseDown, .rightMouseDown, .keyDown].contains(e.type)
+            MainActor.assumeIsolated {
+                self?.lastUserMove = Date()
+                if pressed { self?.lastUserPress = Date() }
+            }
         }) { monitors.append(m) }
     }
 
-    /// 사용자가 마우스를 쓰는 중이면 손을 뗄 때까지 기다린다.
-    func yieldToUser() async throws {
-        let deadline = Date().addingTimeInterval(8)
-        while Date().timeIntervalSince(lastUserMove) < 0.6 {
-            guard Date() < deadline else { throw Failure("사용자가 마우스를 쓰고 있어 멈췄습니다.") }
+    /// 사용자가 마우스나 키보드를 쓰는 중이면 손을 뗄 때까지 기다린다. 글을 쓰다 잠깐 쉬는 것은 쓰는 중으로 본다.
+    func yieldToUser(limit: Double = 8) async throws {
+        let deadline = Date().addingTimeInterval(limit)
+        while Date().timeIntervalSince(lastUserMove) < 0.6 || Date().timeIntervalSince(lastUserPress) < 1.5 {
+            guard Date() < deadline else { throw Failure("사용자가 마우스나 키보드를 계속 쓰고 있어 멈췄습니다.") }
             try await Task.sleep(for: .milliseconds(50))
         }
     }
@@ -68,8 +74,12 @@ final class Hands {
     }
 
     /// 입력기와 무관하게 글자를 그대로 넣는다. 한 번에 여러 글자를 보내면 첫 글자만 받는 앱이 있어 하나씩 보낸다.
-    func type(_ text: String, softBreaks: Bool) async throws {
-        for c in text {
+    /// 글자마다 check 를 불러, 사용자가 끼어들었거나 앞쪽 앱이 바뀌었으면 남은 글자를 보내지 않는다.
+    func type(_ text: String, softBreaks: Bool, check: () throws -> Void) async throws {
+        for (n, c) in text.enumerated() {
+            do { try check() } catch {
+                throw Failure("\(error.localizedDescription) 전체 \(text.count)자 중 앞의 \(n)자만 입력했다.")
+            }
             if c.isNewline {
                 try await press(softBreaks ? ["shift", "return"] : ["return"])
             } else if c == "\t" {
