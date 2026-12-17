@@ -69,8 +69,9 @@ if let path = value("--transcribe") {
     app.run()
 } else {
     let controller = MainActor.assumeIsolated {
-        let probe = value("--do").map { Probe(text: $0, dryRun: arguments.contains("--dry-run"), approve: arguments.contains("--approve"),
-                                              stopAfter: value("--stop-after").flatMap(Double.init)) }
+        let probe = (value("--do") ?? value("--do-audio").map { _ in "" }).map { Probe(text: $0, dryRun: arguments.contains("--dry-run"), approve: arguments.contains("--approve"),
+                                              stopAfter: value("--stop-after").flatMap(Double.init),
+                                              audio: value("--do-audio").map { URL(filePath: $0) }) }
         return Controller(probe: probe)
     }
     app.delegate = controller

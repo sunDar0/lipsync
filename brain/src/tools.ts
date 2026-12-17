@@ -16,6 +16,7 @@ const step = z.object({
   keys: z.string().optional().describe('key: cmd+shift+t, return, esc, down 같은 조합'),
   direction: z.enum(['up', 'down', 'left', 'right']).optional(),
   amount: z.number().min(0.1).max(10).optional().describe('scroll: 화면 높이의 배수. 기본 0.7'),
+  app: z.string().optional().describe('click: 앞쪽 앱이 아닌 다른 앱의 창을 좌표로 누를 때 그 앱 이름'),
   path: z.string().optional().describe('menu: 앞쪽 앱의 메뉴를 열지 않고 바로 실행한다. 예: 파일 > 내보내기'),
   name: z.string().optional().describe('open_app: 앱 이름. click: 누르려는 대상의 이름'),
   url: z.string().optional(),

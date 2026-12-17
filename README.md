@@ -52,4 +52,4 @@
 ## 점검
 
 앱 실행 파일에 `--do "시킬 일"` 을 주면 토큰 없이 이 맥의 Claude Code 로그인으로 한 번 실행한다.
-`--dry-run`(입력 안 함), `--approve`(승인 자동), `--stop-after 초`, `--transcribe 소리파일`, `--look 그림파일`, `--mic-test 소리파일`(스피커로 틀고 소리 제거 효과 측정) 도 있다.
+`--dry-run`(입력 안 함), `--do-audio 소리파일`(말한 것처럼 흘려 넣기), `--approve`(승인 자동), `--stop-after 초`, `--transcribe 소리파일`, `--look 그림파일`, `--mic-test 소리파일`(스피커로 틀고 소리 제거 효과 측정) 도 있다.

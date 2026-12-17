@@ -147,6 +147,11 @@ final class Operator {
                 if i < steps.count - 1 { await eyes.settle(quiet: 0.08, first: 0.08, limit: 0.5) }
                 trace(String(format: "%@: 실행 %.2f초, 대기 %.2f초", done, ran.timeIntervalSince(begin), Date().timeIntervalSince(ran)))
                 log.append("\(i + 1). 완료 \(done)")
+                // 닫고 나면 탭과 창의 자리가 밀린다. 안 보고 이어 가면 엉뚱한 것을 닫는다.
+                if i < steps.count - 1, closes(s) {
+                    log.append("\(i + 2)번부터 실행하지 않음: 닫은 뒤에는 자리가 바뀐다. 새 화면에서 다음 대상을 확인하고 이어 간다.")
+                    break
+                }
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -254,7 +259,11 @@ final class Operator {
             guard let url = URL(string: raw.contains("://") ? raw : "https://" + raw), ["http", "https"].contains(url.scheme) else {
                 throw Failure("웹 주소만 열 수 있습니다.")
             }
-            if !dryRun { NSWorkspace.shared.open(url) }
+            if !dryRun {
+                let old = frontWindow().map { "\($0.id)\($0.title)" }
+                NSWorkspace.shared.open(url)
+                try await waitForPage(after: old)
+            }
             return "open_url \(url.host() ?? "")"
         case "wait":
             try await Task.sleep(for: .milliseconds(Int(number(s["ms"]) ?? 500)))
@@ -262,6 +271,12 @@ final class Operator {
         default:
             throw Failure("모르는 동작입니다.")
         }
+    }
+
+    private func closes(_ s: [String: Any]) -> Bool {
+        guard s["action"] as? String == "key" else { return false }
+        let combo = Set(Hands.parse(s["keys"] as? String ?? ""))
+        return combo.contains("cmd") && combo.contains("w")
     }
 
     private func confirm(_ what: String) async throws {
@@ -293,6 +308,14 @@ final class Operator {
                 throw Failure("그 자리의 화면이 바뀌었습니다. 새 화면을 보고 다시 정한다.")
             }
         }
+        if strict, scene.pid != 0, let under = await elements.hit(p), under.pid != scene.pid, under.pid != getpid() {
+            let owner = NSRunningApplication(processIdentifier: under.pid)?.localizedName ?? "다른 앱"
+            // 메뉴 막대와 알림처럼 시스템이 띄운 것은 눌러도 된다.
+            let system = ["Dock", "제어 센터", "Control Center", "SystemUIServer", "알림 센터", "Notification Center", "WindowServer"].contains(owner)
+            if !system, s["app"] as? String != owner {
+                throw Failure("그 자리는 \(scene.app) 이 아니라 '\(owner)' 창이다. 정말 그 창을 누르려면 app 에 '\(owner)' 를 적는다.")
+            }
+        }
         return (p, s["name"] as? String ?? "")
     }
 
@@ -302,6 +325,18 @@ final class Operator {
         let p = CGPoint(x: d.minX + x * k, y: d.minY + y * k)
         guard d.contains(p) else { throw Failure("좌표가 모니터 \(display.number) 밖입니다.") }
         return p
+    }
+
+    /// 새 페이지의 제목이 나타나고 잠시 그대로일 때까지 기다린다.
+    private func waitForPage(after old: String?) async throws {
+        let deadline = Date().addingTimeInterval(5)
+        var last = old, since = Date()
+        while Date() < deadline {
+            try await Task.sleep(for: .milliseconds(80))
+            let now = frontWindow().map { "\($0.id)\($0.title)" }
+            if now != last { last = now; since = Date() }
+            if now != old, Date().timeIntervalSince(since) > 0.9 { return }
+        }
     }
 
     private func openApp(_ name: String) async throws -> String {

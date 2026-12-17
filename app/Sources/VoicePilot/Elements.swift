@@ -15,6 +15,7 @@ actor Elements {
 
     struct Scene: Sendable {
         var app = ""
+        var pid: pid_t = 0
         var bundle = ""
         var window = ""
         var items: [Item] = []
@@ -40,7 +41,7 @@ actor Elements {
 
     /// window 를 주면 그 자리에 있는 창을, 안 주면 포커스된 창을 읽는다.
     func read(pid: pid_t, app: String, bundle: String, screen: CGRect, window: CGRect?) -> Scene {
-        var scene = Scene(app: app, bundle: bundle)
+        var scene = Scene(app: app, pid: pid, bundle: bundle)
         let root = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(root, 0.25)
         prepare(root, pid: pid, bundle: bundle)

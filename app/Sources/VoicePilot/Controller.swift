@@ -116,10 +116,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func partial(_ text: String) {
         model.heard = text
-        if busy || answer != nil, Phrases.isStop(text) { stopAll() }
+        if busy || answer != nil, Phrases.isStop(text) {
+            probe?.log("정지로 들음: \(text)")
+            stopAll()
+        }
     }
 
     func utterance(_ text: String) {
+        probe?.log("들음: \(text)")
         model.heard = text
         if Phrases.isStop(text) {
             if busy || answer != nil { stopAll() }
@@ -161,10 +165,22 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func play(_ file: URL, _ probe: Probe) {
+        probe.playing = true
+        Task {
+            do { try await ears.play(file: file) } catch { probe.log("소리 재생 실패: \(error.localizedDescription)") }
+            probe.playing = false
+            probe.log("소리 끝")
+            if !busy { probe.finish(model.reply, failed: false) }
+        }
+    }
+
     private func handle(_ e: Brain.Event) {
         switch e {
         case .ready:
-            if let probe { probe.log("두뇌 준비됨"); utterance(probe.text) }
+            guard let probe else { return }
+            probe.log("두뇌 준비됨")
+            if let audio = probe.audio { play(audio, probe) } else { utterance(probe.text) }
         case .busy: setBusy(true)
         case .idle:
             stopping = false
