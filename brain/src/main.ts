@@ -3,14 +3,15 @@ import { IGNORE, SYSTEM_PROMPT } from './prompt.ts'
 import { index } from './guides.ts'
 import * as history from './history.ts'
 import * as notes from './notes.ts'
-import { heard, macServer, reflected, startTurn, whenForgotten, worthReflecting } from './tools.ts'
+import { heard, makeMacServer, reflected, startTurn, whenForgotten, worthReflecting } from './tools.ts'
 import * as todos from './todos.ts'
 import { webHooks } from './web.ts'
+import { finish, unfinished } from './work.ts'
 import { listen, send, settle, type Place, type Screen } from './wire.ts'
 
 const MODEL = process.env.MOONWALK_MODEL || 'claude-opus-5-5'
 // 화면 이미지가 쌓이면 느려지고 사용량이 늘어, 이만큼 쌓이면 쉬는 틈에 새 세션으로 바꾼다.
-const MAX_IMAGES = 40
+const MAX_IMAGES = Number(process.env.MOONWALK_MAX_IMAGES) || 40
 const MEMORY_TURNS = 15
 
 /** 실행 중에도 새 메시지를 밀어 넣을 수 있는 입력 흐름. */
@@ -49,6 +50,8 @@ let saids: string[] = []
 let answers: string[] = []
 let forgetting = false
 let renewSoon = false
+/** 도구 없이 시작된 대화가 연달아 몇 번인지. */
+let toolless = 0
 
 function loadRecent() {
   try {
@@ -186,8 +189,8 @@ function open() {
       effort: 'low',
       systemPrompt: SYSTEM_PROMPT,
       tools: ['WebSearch', 'WebFetch'],
-      hooks: webHooks,
-      mcpServers: { mac: macServer },
+      hooks: { ...webHooks, Stop: [finish] },
+      mcpServers: { mac: makeMacServer() },
       strictMcpConfig: true,
       allowedTools: ['mcp__mac', 'WebSearch', 'WebFetch'],
       // 헤매다가 끝없이 쓰지 않게 한다.
@@ -210,7 +213,13 @@ function say(text: string) {
 async function read(current: Query) {
   try {
     for await (const m of current) {
-      if (m.type === 'assistant') {
+      if (m.type === 'system' && m.subtype === 'init') {
+        const tools = m.tools.filter((t) => t.startsWith('mcp__mac')).length
+        console.error(`대화 시작: 맥 도구 ${tools}개`)
+        if (tools) toolless = 0
+        else if (++toolless <= 2) renewSoon = true
+        else send({ t: 'error', message: '맥을 조작하는 도구가 연결되지 않았습니다. 앱을 껐다 켜 주세요.', auth: false })
+      } else if (m.type === 'assistant') {
         if (m.error) {
           trouble = true
           send({ t: 'error', message: describe(m.error), auth: m.error === 'authentication_failed' })
@@ -227,7 +236,7 @@ async function read(current: Query) {
           // 조작 직전에 새어 나온 영어 혼잣말일 수 있다. 뒤에 조작이 없을 때만 답으로 본다.
           const korean = text.match(/[가-힣]/g)?.length ?? 0
           const latin = text.match(/[a-z]/gi)?.length ?? 0
-          if (korean > latin) say(text)
+          if (korean > latin && !unfinished()) say(text)
           else held = text
         }
       } else if (m.type === 'result') {

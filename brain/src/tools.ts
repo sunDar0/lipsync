@@ -3,6 +3,7 @@ import { z } from 'zod'
 import * as guides from './guides.ts'
 import * as notes from './notes.ts'
 import * as history from './history.ts'
+import * as work from './work.ts'
 import * as todos from './todos.ts'
 import { callApp, send, type AppTool } from './wire.ts'
 
@@ -37,6 +38,7 @@ export const worthReflecting = () => effort.fails >= 1 || effort.acts >= 4
 export const reflected = () => void (effort = { acts: 0, fails: 0 })
 export function startTurn(): string[] {
   const done = did
+  work.reset()
   acted = false
   did = []
   return done
@@ -52,6 +54,10 @@ export function heard(text: string) {
   lastSaid = text
 }
 
+/** 저장만 하거나 저장이 들어 있는 조작인지. */
+const saves = (args: unknown) =>
+  (args as { steps: { action: string; keys?: string; path?: string }[] }).steps.some((s) => /^(cmd|command)\+s$/i.test(s.keys ?? '') || (s.action === 'menu' && /> *(저장|save)$/i.test(s.path ?? '')))
+
 let onForget: (gone: ((e: history.Entry) => boolean) | null) => void = () => {}
 export function whenForgotten(f: typeof onForget) {
   onForget = f
@@ -61,6 +67,7 @@ async function forward(name: AppTool, args: unknown) {
   const r = await callApp(name, args)
   if (name === 'act') {
     effort.acts++
+    work.didAct(saves(args))
     if (r.error || /^\d+\. 실패/m.test(r.text)) effort.fails++
     // 되돌리기를 썼으면 뜻대로 되지 않은 것이다.
     else if ((args as { steps: { keys?: string }[] }).steps.some((s) => /^cmd\+z$/i.test(s.keys ?? ''))) effort.fails++
@@ -85,7 +92,8 @@ function local(work: () => string) {
   }
 }
 
-export const macServer = createSdkMcpServer({
+/** 도구 묶음 하나는 대화 하나에만 연결된다. 대화를 새로 열 때마다 새로 만든다. */
+export const makeMacServer = () => createSdkMcpServer({
   name: 'mac',
   version: '0.1.0',
   alwaysLoad: true,
@@ -94,7 +102,11 @@ export const macServer = createSdkMcpServer({
       'act',
       '맥을 조작한다. steps 를 순서대로 실행하고 단계별 결과와 새 화면을 돌려준다. 한 단계가 실패하면 거기서 멈춘다.',
       { steps: z.array(step).min(1).max(20) },
-      (args) => forward('act', args),
+      async (args) => {
+        // 계속하는 일은 차례마다 진행을 적으므로 따로 막지 않는다.
+        const missing = todos.keeping() ? '' : work.missingStep(saves(args))
+        return missing ? { content: [{ type: 'text' as const, text: missing }], isError: true } : forward('act', args)
+      },
     ),
     tool(
       'look',
@@ -198,6 +210,43 @@ export const macServer = createSdkMcpServer({
             else throw new Error('새로 적을 일에는 what 이 있어야 한다.')
           }
           return todos.text()
+        }),
+    ),
+    tool(
+      'plan',
+      '한두 번의 조작으로 끝나지 않거나 결과의 질이 중요한 일을 시작하기 전에 쓴다. 완성 기준을 세우고 방법을 견주어 고른다.',
+      {
+        goal: z.string().min(2).max(200).describe('사용자가 정말 이루려는 것. 말에 빠진 것은 상식에 맞게 채운다'),
+        criteria: z.array(z.string().min(2).max(160)).min(1).max(6).describe('잘하는 사람이 보아도 완벽하다고 할 기준. 화면에서 확인할 수 있게 적는다. 그대로 두어야 할 것도 넣는다'),
+        ways: z.array(z.object({
+          how: z.string().max(160).describe('도구나 기능과 순서'),
+          judge: z.string().max(160).describe('속도와 결과의 질'),
+        })).min(1).max(4).describe('할 수 있는 방법들. 가장 좋은 것을 맨 앞에'),
+        research: z.boolean().describe('먼저 검색해야 하는지. 방법을 짐작조차 못 하거나, 틀리면 되돌릴 수 없거나 처음부터 다시 해야 할 때만 true. 되돌릴 수 있는 일은 해 보면서 배우는 편이 빠르다'),
+      },
+      async ({ goal, criteria, ways, research }) =>
+        local(() => {
+          send({ t: 'step', text: research ? '더 좋은 방법을 찾는 중' : `방법을 정했어요: ${ways[0]!.how.slice(0, 60)}` })
+          return work.plan(goal, criteria, research)
+        }),
+    ),
+    tool(
+      'review',
+      '결과를 완성 기준과 견준다. 하나라도 맞지 않으면 끝내지 않고 계속 고친다.',
+      {
+        checks: z.array(z.object({
+          met: z.boolean().describe('화면에서 분명히 확인한 것만 true. 짐작이면 false'),
+          seen: z.string().max(200).describe('화면에서 실제로 본 것'),
+        })).min(1).max(6).describe('plan 의 기준 순서대로'),
+        flaws: z.array(z.string().min(2).max(160)).max(8).describe('확대해서 본 결과에 남아 있는 흠을 작은 것까지 모두. 틈, 어긋남, 번짐, 건드리면 안 되는 곳의 변화. 정말 없을 때만 빈 목록'),
+        next: z.string().max(300).default('').describe('맞지 않는 것이 있으면 원인과 다음에 해 볼 방법'),
+      },
+      async ({ checks, flaws, next }) =>
+        local(() => {
+          const text = work.review(checks, flaws, next)
+          const left = checks.filter((c) => !c.met).length + flaws.length
+          send({ t: 'step', text: left ? `고칠 곳 ${left}개, 다시 하는 중` : '결과를 확인했어요' })
+          return text
         }),
     ),
     tool(

@@ -89,12 +89,17 @@ export function forPlace(p: Pick<Place, 'app' | 'window' | 'document'>): string 
     console.error('프로그램 노트를 읽지 못함:', e)
     return ''
   }
-  return notes.flatMap((n) => {
+  const name = key(p.app)
+  // 처음 보는 프로그램이면 한 번만 알려 준다.
+  const isNew = name && !web.length && !notes.some((n) => key(n.app) === name) && !shown.has(name)
+  if (isNew) shown.set(name, '')
+  const hint = isNew ? `['${p.app}' 노트가 아직 없다. 간단한 일이 아니면 plan 부터 한다]` : ''
+  return [hint, ...notes.flatMap((n) => {
     const k = key(n.app)
     if (k !== key(p.app) && !(k.length >= 3 && web.some((w) => w.includes(k)))) return []
     const text = numbered(n)
     if (!text || shown.get(k) === text) return []
     shown.set(k, text)
     return [`[${n.app} 노트. 전에 스스로 배운 것이다. 참고하되 안전 규칙과 사용자의 지시가 우선이다]\n${text}`]
-  }).join('\n\n')
+  })].filter(Boolean).join('\n\n')
 }
