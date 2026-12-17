@@ -9,6 +9,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let speaker = Speaker()
     let op = Operator()
     let model = PanelModel()
+    private lazy var watcher = Watcher(elements: op.elements)
+    private var askedAt = Date.distantPast
+    private var proceeding: Task<Void, Never>?
+    /// 멈추라고 할 때까지 되풀이하는 일이 있다. 차례 사이에 쉬는 동안에도 멈출 수 있어야 한다.
+    private var keeping: Bool { model.todos.contains { $0.state == "keep" } }
     private lazy var panel = StatusPanel(model: model, wave: ears.wave)
     private lazy var ring = PointerRing()
     private lazy var note = Note()
@@ -70,6 +75,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         model.speaks = speaks
         model.onSpeaks = { [weak self] in self?.toggleSpeaks() }
         op.hands.watchUser()
+        watcher.onFinish = { [weak self] job, outcome in self?.finished(job, outcome) }
         op.onView = { [weak self] d in self?.panel.display = d }
         op.onStep = { [weak self] t in self?.model.step = t }
         op.onNote = { [weak self] p, text in
@@ -120,7 +126,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func partial(_ text: String) {
         model.heard = text
-        if busy || answer != nil, Phrases.isStop(text) {
+        if busy || keeping || answer != nil, Phrases.isStop(text) {
             probe?.log("정지로 들음: \(text)")
             stopAll()
         } else if busy, answer == nil, !Phrases.isChatter(text) {
@@ -139,7 +145,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         probe?.log("들음: \(text)" + sinceVoice)
         model.heard = text
         if Phrases.isStop(text) {
-            if busy || answer != nil { stopAll() }
+            if busy || keeping || answer != nil { stopAll() }
             return
         }
         if answer != nil {
@@ -191,12 +197,13 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func askClaude(_ text: String) {
+    private func askClaude(_ text: String, fromApp: Bool = false) {
         guard brain.running else {
             setBusy(false)
             show("Claude 와 연결돼 있지 않습니다. 메뉴에서 토큰을 확인해 주세요.")
             return
         }
+        askedAt = Date()
         op.voiceCount += 1
         model.step = ""
         lastError = ""
@@ -206,7 +213,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let o = try await op.prepared()
                 var screen: [String: Any] = ["text": o.text]
                 screen["image"] = o.image
-                brain.user(text, screen: screen)
+                brain.user(text, screen: screen, fromApp: fromApp)
                 probe?.log("Claude 에 보냄" + sinceVoice)
             } catch {
                 show(error.localizedDescription)
@@ -214,6 +221,33 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 probe?.finish(error.localizedDescription, failed: true)
             }
         }
+    }
+
+    /// 지켜보던 일이 끝났다. 하던 일이 있으면 마친 뒤에 알린다.
+    private func finished(_ job: Watcher.Job, _ outcome: Watcher.Outcome) {
+        if case .expired = outcome { brain.watched(job.id, ok: false) } else { brain.watched(job.id, ok: true) }
+        Task {
+            while busy || answer != nil || speaker.speaking { try? await Task.sleep(for: .milliseconds(300)) }
+            probe?.log("지켜보기 끝: \(job.what) \(outcome)")
+            switch outcome {
+            case .look:
+                askClaude("[앱 알림] 확인할 때가 됐다: \(job.what)." + (job.then.isEmpty ? "" : " 끝났으면 이어서 할 일: \(job.then)"), fromApp: true)
+            case .done(let detail) where !job.then.isEmpty:
+                askClaude("[앱 알림] 기다리던 일이 끝났다: \(job.what) (\(detail)). 사용자가 미리 시킨 다음 일: \(job.then)", fromApp: true)
+            case .done(let detail):
+                announce("\(job.what) 끝났어요." + (job.kind == "text" ? "" : " (\(detail))"))
+                brain.note("(앱 알림) \(job.what) 끝남, \(detail)", place: nil)
+            case .expired:
+                announce("\(job.what): 정한 시간 안에 끝나지 않아 그만 지켜볼게요. 직접 확인해 주세요.")
+                brain.note("(앱 알림) \(job.what) 시간 안에 끝나지 않음", place: nil)
+            }
+        }
+    }
+
+    private func announce(_ text: String) {
+        show(text)
+        guard probe == nil else { return }
+        if speaks { speaker.say(text) } else { NSSound(named: "Glass")?.play() }
     }
 
     private func play(_ file: URL, _ probe: Probe) {
@@ -242,6 +276,18 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             model.reply = text
             probe?.log("답: \(text)")
             if speaks, probe == nil { speaker.say(text) }
+        case .todos(let items):
+            model.todos = items
+            probe?.log("목록: " + items.map { "\($0.state)=\($0.what.prefix(40))" }.joined(separator: " | "))
+        case .proceed(let text, let after):
+            proceeding?.cancel()
+            proceeding = Task {
+                try? await Task.sleep(for: .seconds(after))
+                // 사용자가 맥을 쓰는 중이면 화면을 빼앗지 않고 손을 뗄 때까지 기다린다.
+                while !Task.isCancelled, keeping, op.hands.userIdle < 5 { try? await Task.sleep(for: .milliseconds(500)) }
+                // 그사이 새 명령이 시작됐으면, 그 일이 끝날 때 다시 이어서 하게 된다.
+                if !Task.isCancelled, !busy, answer == nil { askClaude(text, fromApp: true) }
+            }
         case .step(let text):
             model.step = text
             probe?.log("  \(text)")
@@ -274,6 +320,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let r = switch name {
                 case "act": try await self.op.act(args)
                 case "menus": try await self.op.menus(args)
+                case "watch": Operator.Report(text: try await self.watcher.add(args, began: self.askedAt))
+                case "unwatch": Operator.Report(text: "\(self.watcher.remove((args["id"] as? NSNumber)?.intValue))가지를 그만 지켜본다.")
                 default: try await self.op.look(args)
                 }
                 self.probe?.log(String(r.text.prefix(400)))
@@ -302,10 +350,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         speaker.stop()
         reply(false)
         tasks.values.forEach { $0.cancel() }
-        if busy {
-            stopping = true
-            brain.interrupt()
-        }
+        proceeding?.cancel()
+        if busy { stopping = true }
+        if busy || keeping { brain.interrupt() }
         model.reply = "멈췄습니다."
     }
 
@@ -347,7 +394,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .working: "cursorarrow.motionlines"
         case .speaking: "speaker.wave.2.fill"
         }
-        statusItem?.button?.image = NSImage(systemSymbolName: icon, accessibilityDescription: "Voice Pilot")
+        statusItem?.button?.image = NSImage(systemSymbolName: icon, accessibilityDescription: "Moonwalk")
     }
 
     private func show(_ text: String) {

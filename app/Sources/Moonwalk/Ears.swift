@@ -329,6 +329,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
     var onChange: (Bool) -> Void = { _ in }
     private let synth = AVSpeechSynthesizer()
     private var pending = 0
+    var speaking: Bool { pending > 0 }
 
     override init() {
         super.init()

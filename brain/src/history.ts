@@ -12,7 +12,7 @@ export interface Entry {
 }
 
 const KEEP_DAYS = 30
-const folder = process.env.VOICE_PILOT_HISTORY || join(homedir(), 'Library/Application Support/VoicePilot/history')
+const folder = process.env.MOONWALK_HISTORY || join(homedir(), 'Library/Application Support/Moonwalk/history')
 // 주소의 나머지 값에는 로그인 정보가 섞일 수 있어, 다시 여는 데 필요한 것만 남긴다.
 const KEEP_PARAMS = new Set(['q', 'query', 'search_query', 'v', 'list', 'page', 'gid', 'tab'])
 const SECRET_PATH = /(reset|verify|token|oauth|signin|login|invite|magic)/i

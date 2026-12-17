@@ -2,11 +2,13 @@ import { query, type Query, type SDKUserMessage } from '@anthropic-ai/claude-age
 import { IGNORE, SYSTEM_PROMPT } from './prompt.ts'
 import { index } from './guides.ts'
 import * as history from './history.ts'
-import { macServer, startTurn, whenForgotten } from './tools.ts'
+import * as notes from './notes.ts'
+import { heard, macServer, reflected, startTurn, whenForgotten, worthReflecting } from './tools.ts'
+import * as todos from './todos.ts'
 import { webHooks } from './web.ts'
 import { listen, send, settle, type Place, type Screen } from './wire.ts'
 
-const MODEL = process.env.VOICE_PILOT_MODEL || 'claude-opus-5-5'
+const MODEL = process.env.MOONWALK_MODEL || 'claude-opus-5-5'
 // 화면 이미지가 쌓이면 느려지고 사용량이 늘어, 이만큼 쌓이면 쉬는 틈에 새 세션으로 바꾼다.
 const MAX_IMAGES = 40
 const MEMORY_TURNS = 15
@@ -58,16 +60,16 @@ function loadRecent() {
 }
 
 /** 한 명령이 끝났을 때 기록한다. 혼잣말로 보고 넘긴 말은 남기지 않는다. */
-function closeTurn() {
+function closeTurn(): string {
   const entry = { at: new Date().toISOString(), said: saids.join(' / '), did: startTurn() }
   const answer = answers.join(' ')
   saids = []
   answers = []
   if (forgetting) {
     forgetting = false
-    return
+    return answer
   }
-  if (!entry.said || (!entry.did.length && !answer)) return
+  if (!entry.said || (!entry.did.length && !answer)) return answer
   recent.push({ ...entry, answer })
   if (recent.length > MEMORY_TURNS) recent.shift()
   try {
@@ -75,6 +77,62 @@ function closeTurn() {
   } catch (e) {
     console.error('작업 기록을 저장하지 못함:', e)
   }
+  return answer
+}
+
+/** 끝났다고 표시되지 않은 일이 있으면 앱에게 이어서 시키게 한다. Claude 가 잊어도 빠지지 않는다. */
+let nudged = ''
+let nudges = 0
+let trouble = false
+let troubles = 0
+const KEEP_MARK = '[앱 알림] 계속하는 일의 다음 차례다.'
+const keepText = (t: todos.Todo, more: string) =>
+  `${KEEP_MARK}${more}\n${todos.text([t])}\n한 차례는 조작 열 번 안팎으로 한다. 예상과 달랐던 것과 새로 알게 된 것을 learn 으로 적은 뒤, keep 으로 진행을 적고 마친다. 크게 달라진 것이 없으면 (무시) 만 답한다.`
+/** 헤맸거나 길었던 일은 답을 마친 뒤 한 번 되돌아보게 한다. 배우는 일을 Claude 의 기억에 맡기지 않는다. */
+const REFLECT_MARK = '[앱 알림] 방금 한 일을 되돌아본다.'
+const REFLECT = `${REFLECT_MARK} 화면은 조작하지 않는다. 예상과 달랐던 것, 실패한 까닭, 더 빨랐을 방법, 사용자가 고쳐 준 것 가운데 다음에 도움이 될 것만 learn 으로 그 프로그램의 노트에 적는다. 이미 적힌 것이나 누구나 아는 것은 적지 않는다. 답은 (무시) 만 한다.`
+function afterTurn(answer: string) {
+  const left = todos.pending()
+  if (!left.length) {
+    nudges = 0
+    const goal = todos.keeping()
+    if (!goal) {
+      if (trouble) trouble = false
+      else if (worthReflecting() && !/\?\s*$/.test(answer)) {
+        reflected()
+        send({ t: 'continue', text: REFLECT, after: 1 })
+      }
+      return
+    }
+    if (trouble) {
+      trouble = false
+      if (++troubles > 2) {
+        troubles = 0
+        todos.pauseAll('Claude 오류로 멈춤')
+        say('Claude 오류가 이어져서 계속하던 일을 멈췄어요. "계속해"라고 하시면 다시 할게요.')
+        return
+      }
+      send({ t: 'continue', text: keepText(goal, ''), after: 300 })
+      return
+    }
+    troubles = 0
+    // 물어봤어도 사용자가 자리를 비웠을 수 있다. 기다려 보고 안전한 쪽으로 이어 간다.
+    const asked = /\?\s*$/.test(answer)
+    send({ t: 'continue', text: keepText(goal, asked ? ' 물어본 것에 대답이 없으니 돈이 들지 않고 되돌릴 수 있는 쪽으로 한다.' : ''), after: asked ? 60 : (goal.wait ?? 3) })
+    return
+  }
+  // 사용자에게 물어본 것이면 대답을 기다린다.
+  if (/\?\s*$/.test(answer)) return
+  const list = todos.text(left)
+  nudges = list === nudged ? nudges + 1 : 1
+  nudged = list
+  if (nudges > 2) {
+    todos.pauseAll('이어서 했지만 끝내지 못함')
+    nudges = 0
+    say(`아직 끝내지 못한 일이 있어요: ${left.map((t) => t.what).join(', ')}`)
+    return
+  }
+  send({ t: 'continue', text: `[앱 알림] 끝났다고 표시되지 않은 할 일이 있다. 이미 끝난 것은 todo 로 표시하고, 남은 것은 이어서 한다. 남은 것이 없으면 (무시) 만 답한다.\n${list}` })
 }
 
 /** 앱이 바로 처리한 명령. 다음 말과 함께 알려 준다. */
@@ -120,6 +178,7 @@ function open() {
   inbox = new Inbox()
   images = 0
   shownIndex = null
+  notes.forgetShown()
   session = query({
     prompt: inbox,
     options: {
@@ -153,6 +212,7 @@ async function read(current: Query) {
     for await (const m of current) {
       if (m.type === 'assistant') {
         if (m.error) {
+          trouble = true
           send({ t: 'error', message: describe(m.error), auth: m.error === 'authentication_failed' })
           continue
         }
@@ -174,9 +234,10 @@ async function read(current: Query) {
         unanswered = 0
         if (held) say(held)
         held = ''
-        closeTurn()
+        const answer = closeTurn()
         if (m.subtype === 'error_max_turns') send({ t: 'say', text: '너무 오래 걸려서 여기서 멈췄습니다.' })
         send({ t: 'idle' })
+        afterTurn(answer)
         if (renewSoon || images >= MAX_IMAGES) renew()
       }
     }
@@ -209,19 +270,31 @@ function renew() {
   old.close()
 }
 
-function onUser(text: string, screen: Screen) {
+function onUser(text: string, screen: Screen, fromApp: boolean) {
   send({ t: 'busy' })
+  if (!fromApp) heard(text)
+  const during = unanswered > 0 && saids.length > 0
+  if (during && !fromApp) {
+    if (!todos.pending().some((t) => t.state === 'now')) todos.add(saids.join(' / '), 'now')
+    todos.add(text, 'new')
+  }
   unanswered++
   if (screen.image) images++
   const guides = index()
   // 바뀌었을 때만 다시 알려 준다.
   const known = guides === shownIndex ? '' : `[익힌 사용법 목록]\n${guides || '없음'}\n\n`
   shownIndex = guides
+  const [, app = '', window = ''] = screen.text.match(/^이 모니터의 앞쪽 앱: (.*?)(?: \/ 창: (.*))?$/m) ?? []
+  const own = notes.forPlace({ app, window, document: '' })
+  const lessons = own ? `${own}\n\n` : ''
   const done = asides.length ? `[앱이 바로 처리한 명령. 이미 끝났다]\n${asides.join('\n')}\n\n` : ''
   asides = []
-  const body = `${carryOver}${done}${known}[지금] ${new Date().toLocaleString('sv-SE')}\n\n[사용자의 말]\n${text}\n\n[현재 화면]\n${screen.text}`
+  const todo = todos.text()
+  const plan = todo ? `[할 일 목록]\n${todo}\n\n` : ''
+  const label = fromApp ? '앱이 보낸 소식' : during ? '하던 일 도중에 들어온 사용자의 말' : '사용자의 말'
+  const body = `${carryOver}${done}${known}${lessons}${plan}[지금] ${new Date().toLocaleString('sv-SE')}\n\n[${label}]\n${text}\n\n[현재 화면]\n${screen.text}`
   carryOver = ''
-  saids.push(text)
+  if (!text.startsWith(KEEP_MARK) && !text.startsWith(REFLECT_MARK)) saids.push(fromApp ? text.split('\n')[0]!.slice(0, 120) : text)
   inbox.push({
     type: 'user',
     parent_tool_use_id: null,
@@ -239,6 +312,7 @@ function onUser(text: string, screen: Screen) {
 
 whenForgotten((gone) => {
   recent = gone ? recent.filter((e) => !gone(e)) : []
+  if (!gone) todos.forgetFinished()
   forgetting = true
   // 이 세션이 아직 기억하고 있으므로 끝나는 대로 새로 시작한다.
   renewSoon = true
@@ -248,18 +322,22 @@ carryOver = pastText()
 open()
 listen((m) => {
   switch (m.t) {
-    case 'user': return onUser(m.text, m.screen)
+    case 'user': return onUser(m.text, m.screen, m.fromApp === true)
+    case 'watched': return todos.watched(m.id, m.ok ? 'done' : 'failed')
     case 'result': return settle(m)
     case 'note': return onNote(m.said, m.place)
     case 'forget':
       recent = []
       asides = []
+      todos.forgetFinished()
       if (unanswered > 0) {
         forgetting = true
         renewSoon = true
       } else renew()
       return
     case 'interrupt':
+      if (unanswered > 0 && saids.length && !todos.pending().length) todos.add(saids.join(' / '), 'now')
+      todos.pauseAll('사용자가 멈춤')
       if (unanswered > 0) session.interrupt().catch((e) => console.error('중단 실패:', e))
   }
 })

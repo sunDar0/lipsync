@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
+  <!-- 예전 이름이지만 바꾸면 저장한 토큰과 macOS 권한을 다시 받아야 한다. -->
   <key>CFBundleIdentifier</key><string>local.voicepilot</string>
-  <key>CFBundleName</key><string>Voice Pilot</string>
-  <key>CFBundleExecutable</key><string>VoicePilot</string>
+  <key>CFBundleName</key><string>Moonwalk</string>
+  <key>CFBundleExecutable</key><string>Moonwalk</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.1.0</string>
   <key>CFBundleVersion</key><string>1</string>

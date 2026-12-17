@@ -2,9 +2,9 @@
 import PackageDescription
 
 let package = Package(
-    name: "VoicePilot",
+    name: "Moonwalk",
     platforms: [.macOS(.v26)],
     targets: [
-        .executableTarget(name: "VoicePilot", swiftSettings: [.swiftLanguageMode(.v5)])
+        .executableTarget(name: "Moonwalk", swiftSettings: [.swiftLanguageMode(.v5)])
     ]
 )

@@ -6,6 +6,8 @@ enum Guard {
         pattern: "보내기|전송|발송|삭제|휴지통 비우기|결제|구매|주문하기|송금|이체|게시|올리기|발행|제출|탈퇴|초기화"
             + #"|\b(send|delete|erase|purchase|buy|pay|checkout|place order|post|publish|submit|empty trash|discard)\b"#,
         options: [.caseInsensitive])
+    /// 현금 가격. 게임 안의 재화는 화폐 기호가 없다.
+    private static let price = try! NSRegularExpression(pattern: #"[₩$€¥]\s?\d|\d[\d,.]*\s?원(?![가-힣])|\b(KRW|USD)\b"#)
     private static let messengers = ["kakao", "slack", "com.apple.mobilesms", "telegram", "discord", "line", "teams", "whatsapp"]
     private static let terminals = ["terminal", "iterm", "ghostty", "warp", "alacritty", "kitty", "wezterm", "orca"]
 
@@ -17,7 +19,7 @@ enum Guard {
         if bundle == "com.apple.calculator" { return nil }
         // 긴 글(본문 속 문장)은 버튼 이름이 아니다.
         return names.first { n in
-            n.count <= 40 && words.firstMatch(in: n, range: NSRange(n.startIndex..., in: n)) != nil
+            n.count <= 40 && [words, price].contains { $0.firstMatch(in: n, range: NSRange(n.startIndex..., in: n)) != nil }
         }.map { "'\($0)' 누르기" }
     }
 

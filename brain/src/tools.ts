@@ -1,7 +1,9 @@
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
 import * as guides from './guides.ts'
+import * as notes from './notes.ts'
 import * as history from './history.ts'
+import * as todos from './todos.ts'
 import { callApp, send, type AppTool } from './wire.ts'
 
 const step = z.object({
@@ -29,6 +31,10 @@ const step = z.object({
 let acted = false
 /** 이번 일에서 거쳐 간 자리와 실행한 메뉴. 입력한 글의 내용은 담지 않는다. */
 let did: string[] = []
+/** 되돌아볼 만한 일이었는지 가늠하는 수. 노트를 적으면 처음부터 다시 센다. */
+let effort = { acts: 0, fails: 0 }
+export const worthReflecting = () => effort.fails >= 1 || effort.acts >= 4
+export const reflected = () => void (effort = { acts: 0, fails: 0 })
 export function startTurn(): string[] {
   const done = did
   acted = false
@@ -40,6 +46,12 @@ function note(line: string) {
   if (line && did.at(-1) !== line && did.length < 12) did.push(line)
 }
 
+/** 사용자가 마지막으로 한 말. 계속하는 일을 정말 그만두라고 했는지 확인하는 데 쓴다. */
+let lastSaid = ''
+export function heard(text: string) {
+  lastSaid = text
+}
+
 let onForget: (gone: ((e: history.Entry) => boolean) | null) => void = () => {}
 export function whenForgotten(f: typeof onForget) {
   onForget = f
@@ -48,6 +60,10 @@ export function whenForgotten(f: typeof onForget) {
 async function forward(name: AppTool, args: unknown) {
   const r = await callApp(name, args)
   if (name === 'act') {
+    effort.acts++
+    if (r.error || /^\d+\. 실패/m.test(r.text)) effort.fails++
+    // 되돌리기를 썼으면 뜻대로 되지 않은 것이다.
+    else if ((args as { steps: { keys?: string }[] }).steps.some((s) => /^cmd\+z$/i.test(s.keys ?? ''))) effort.fails++
     if (!r.error) {
       acted = true
       for (const s of (args as { steps: { action: string; path?: string }[] }).steps)
@@ -56,7 +72,7 @@ async function forward(name: AppTool, args: unknown) {
     if (r.place) note(history.placeLine(r.place))
   }
   const content: ({ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string })[] =
-    [{ type: 'text', text: r.text }]
+    [{ type: 'text', text: [r.text, r.place && notes.forPlace(r.place)].filter(Boolean).join('\n\n') }]
   if (r.image) content.push({ type: 'image', data: r.image, mimeType: 'image/jpeg' })
   return { content, isError: r.error === true }
 }
@@ -99,6 +115,111 @@ export const macServer = createSdkMcpServer({
       (args) => forward('menus', args),
     ),
     tool(
+      'watch',
+      '오래 걸리는 일을 답을 마친 뒤에도 앱이 뒤에서 지켜보게 한다. 끝나면 앱이 사용자에게 알리거나 then 을 이어서 시킨다.',
+      {
+        kind: z.enum(['app', 'file', 'text', 'look']).describe('app: 앱 설치가 끝남. 앱 설치에는 항상 이것을 쓴다. file: 파일 내려받기나 내보내기가 끝남. text: 앱 창에 글이 나타나거나 사라짐. look: 셋으로 알 수 없을 때만, after_sec 뒤에 당신이 화면을 다시 확인'),
+        what: z.string().min(2).max(60).describe('사용자에게 보일 짧은 이름. 예: 크롬 설치'),
+        name: z.string().optional().describe('app: 설치되는 앱 이름. text: 볼 앱 이름'),
+        path: z.string().optional().describe('file: 생길 파일의 전체 경로. 모르면 비워 두며, 그러면 다운로드 폴더를 본다'),
+        text: z.string().optional().describe('text: 찾을 글. 끝났을 때만 보이거나 끝나면 사라지는 글'),
+        gone: z.boolean().optional().describe('text: 글이 사라지면 끝난 것이면 true'),
+        after_sec: z.number().min(30).max(3600).optional().describe('look: 몇 초 뒤에 확인할지'),
+        then: z.string().max(300).optional().describe('사용자가 끝난 뒤에 하라고 시킨 일만. 시키지 않았으면 비운다'),
+        limit_min: z.number().min(1).max(240).optional().describe('최대 몇 분 지켜볼지. 기본 60'),
+        todo: z.number().int().optional().describe('이 일이 [할 일 목록]에 있으면 그 번호'),
+      },
+      async ({ todo, ...args }) => {
+        const r = await forward('watch', args)
+        const text = r.content[0]?.type === 'text' ? r.content[0].text : ''
+        const watch = Number(text.match(/\(id (\d+)\)/)?.[1])
+        if (!r.isError && watch) {
+          const known = todo !== undefined && todos.pending().some((t) => t.id === todo)
+          if (known) todos.set(todo, { state: 'watch', watch })
+          else todos.add(args.what, 'watch', { watch })
+        }
+        return r
+      },
+    ),
+    tool(
+      'unwatch',
+      '지켜보기를 그만둔다. id 가 없으면 전부.',
+      { id: z.number().int().optional() },
+      async (args) => {
+        const r = await forward('unwatch', args)
+        if (!r.isError) todos.watched(args.id ?? null, 'cancelled')
+        return r
+      },
+    ),
+    tool(
+      'keep',
+      '사용자가 멈추라고 할 때까지 되풀이할 일을 시작하거나, 한 차례를 마치며 진행 상황을 적는다. 답을 마치면 앱이 wait_sec 뒤에 다음 차례를 시킨다. "계속해", "멈출 때까지"라고 시킨 일에만 쓴다.',
+      {
+        id: z.number().int().optional().describe('[할 일 목록]에 있는 번호. 처음 시작할 때는 비운다'),
+        what: z.string().min(2).max(120).optional().describe('처음 시작할 때: 무엇을 계속하는지'),
+        progress: z.string().max(300).optional().describe('지금 단계와 수치, 이번 차례에 한 일, 다음 차례에 할 일. 진전이 있는지 다음에 견줄 수 있게 숫자로 적는다'),
+        order: z.string().max(200).optional().describe('계속하는 동안 사용자가 새로 덧붙인 지시. 다음 차례에도 지킬 수 있게 무엇을 어떻게 바꾸는지 풀어서 적는다'),
+        better: z.string().max(200).optional().describe('차례를 마칠 때 꼭 적는다. 이번에 본 화면들에서 목적에 도움이 되는데 아직 안 한 것. 없으면 없음'),
+        wait_sec: z.number().min(1).max(600).optional().describe('다음 차례까지 쉴 시간. 바로 할 일이 남았으면 1, 저절로 진행되는 동안이면 길게'),
+      },
+      async ({ id, what, progress, order, better, wait_sec }) =>
+        local(() => {
+          if (progress !== undefined && !better) throw new Error('better 가 빠졌다. 이번에 본 화면을 떠올려, 목적에 도움이 되는데 아직 안 한 것을 적는다.')
+          const missed = better && !/^없음/.test(better) ? ` / 다음에 먼저 할 것: ${better}` : ''
+          if (progress !== undefined) progress += missed
+          const patch = { state: 'keep' as const, ...(progress !== undefined && { note: progress }), wait: wait_sec ?? 3 }
+          const now = todos.keeping()
+          if (order) Object.assign(patch, { orders: [...(now?.orders ?? []), order].slice(-8) })
+          if (id !== undefined) todos.set(id, patch)
+          else if (now) todos.set(now.id, { ...patch, ...(what && { what }) })
+          else if (what) todos.add(what, 'keep', { note: progress ?? '', wait: wait_sec ?? 3, ...(order && { orders: [order] }) })
+          else throw new Error('처음 시작할 때는 what 이 있어야 한다.')
+          return '적었다. 이번 차례를 마쳤으면 답을 마친다. 다음 차례는 앱이 시킨다.'
+        }),
+    ),
+    tool(
+      'todo',
+      '[할 일 목록]을 고친다. 둘 이상의 일이 겹쳤을 때 순서를 정하고, 끝낸 일을 표시한다.',
+      {
+        items: z.array(z.object({
+          id: z.number().int().optional().describe('고칠 일의 번호. 새로 적을 때는 비운다'),
+          what: z.string().min(2).max(200).optional().describe('무엇을 하는 일인지. 새로 적을 때는 꼭 쓴다'),
+          state: z.enum(['now', 'later', 'paused', 'done', 'failed', 'cancelled']),
+          note: z.string().max(200).optional().describe('어디까지 했고 무엇이 남았는지'),
+        })).min(1).max(10),
+      },
+      async ({ items }) =>
+        local(() => {
+          for (const { id, what, state, note } of items) {
+            if (id !== undefined && id === todos.keeping()?.id && state !== 'failed' && !todos.endsKeeping(lastSaid))
+              throw new Error('계속하는 일은 사용자가 그만두라고 분명히 말해야 끝난다. 이번 말은 하는 방법이나 순서를 바꾸라는 뜻이다. keep 의 order 에 적고, 같은 프로그램 안에서 그 말대로 바꿔 계속한다.')
+            if (id !== undefined) todos.set(id, { state, ...(what && { what }), ...(note !== undefined && { note }) })
+            else if (what) todos.add(what, state, { note: note ?? '' })
+            else throw new Error('새로 적을 일에는 what 이 있어야 한다.')
+          }
+          return todos.text()
+        }),
+    ),
+    tool(
+      'learn',
+      '프로그램의 노트에 배운 것을 적거나 고친다. 다음에 그 프로그램이 앞에 나오면 앱이 노트를 자동으로 보여 준다.',
+      {
+        app: z.string().min(1).max(60).describe('화면에 나온 앞쪽 앱 이름 그대로. 웹 서비스면 그 서비스 이름'),
+        add: z.array(z.object({
+          kind: z.enum(notes.KINDS),
+          text: z.string().min(2).max(240).describe('다음에도 쓸 수 있는 한 가지 사실. 짐작이면 짐작이라고 적는다. 좌표, 개인 정보, 이번에만 맞는 값은 적지 않는다'),
+        })).max(12).default([]),
+        remove: z.array(z.number().int()).max(40).default([]).describe('틀렸거나 합친 줄의 번호'),
+      },
+      async ({ app, add, remove }) =>
+        local(() => {
+          const text = notes.learn(app, add, remove)
+          reflected()
+          send({ t: 'step', text: `배운 것을 적었어요: ${app}` })
+          return text
+        }),
+    ),
+    tool(
       'read_guide',
       '전에 익힌 사용법을 읽는다.',
       { id: z.string() },
@@ -115,8 +236,8 @@ export const macServer = createSdkMcpServer({
       {
         app: z.string().min(1).max(40).describe('앱이나 웹 서비스 이름'),
         title: z.string().min(2).max(80).describe('무엇을 하는 방법인지'),
-        steps: z.array(z.string().min(2).max(240)).min(1).max(15).describe('메뉴 경로, 단축키, 버튼 이름으로 적은 순서. 좌표와 요소 번호는 적지 않는다'),
-        caution: z.string().max(300).optional().describe('실패했던 방법과 주의할 점'),
+        steps: z.array(z.string().min(2).max(240)).min(1).max(30).describe('메뉴 경로, 단축키, 버튼 이름으로 적은 순서. 좌표와 요소 번호는 적지 않는다'),
+        caution: z.string().max(600).optional().describe('실패했던 방법과 주의할 점'),
         source: z.string().max(200).optional().describe('참고한 웹 주소. 앱에서 직접 알아냈으면 비운다'),
         replaces: z.string().optional().describe('고쳐 쓸 기존 사용법의 id'),
       },

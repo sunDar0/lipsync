@@ -6,12 +6,14 @@ final class Brain {
     enum Event {
         case ready, busy, idle, exited
         case say(String)
+        case todos([(what: String, state: String, note: String)])
+        case proceed(String, after: Double)
         case step(String)
         case call(id: Int, name: String, args: [String: Any])
         case error(String, auth: Bool)
     }
 
-    static let home = URL.applicationSupportDirectory.appending(path: "VoicePilot")
+    static let home = URL.applicationSupportDirectory.appending(path: "Moonwalk")
     /// 익힌 사용법이 쌓이는 곳.
     static let guides = home.appending(path: "guides")
     /// 시킨 말과 한 일이 30일 동안 남는 곳.
@@ -29,7 +31,7 @@ final class Brain {
         guard let node = ["/opt/homebrew/bin/node", "/usr/local/bin/node"].first(where: fm.isExecutableFile) else {
             throw Failure("Node.js 를 찾지 못했습니다.")
         }
-        let script = ProcessInfo.processInfo.environment["VOICE_PILOT_BRAIN"].map { URL(filePath: $0) }
+        let script = ProcessInfo.processInfo.environment["MOONWALK_BRAIN"].map { URL(filePath: $0) }
             ?? Bundle.main.resourceURL?.appending(path: "brain/src/main.ts")
         guard let script, fm.fileExists(atPath: script.path) else { throw Failure("두뇌 모듈을 찾지 못했습니다.") }
         let home = Self.home
@@ -40,8 +42,8 @@ final class Brain {
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
         env["CLAUDE_CODE_OAUTH_TOKEN"] = nil
         for k in env.keys where k == "CLAUDECODE" || k.hasPrefix("CLAUDE_CODE_") { env[k] = nil }
-        if env["VOICE_PILOT_GUIDES"] == nil { env["VOICE_PILOT_GUIDES"] = Self.guides.path }
-        if env["VOICE_PILOT_HISTORY"] == nil { env["VOICE_PILOT_HISTORY"] = Self.history.path }
+        if env["MOONWALK_GUIDES"] == nil { env["MOONWALK_GUIDES"] = Self.guides.path }
+        if env["MOONWALK_HISTORY"] == nil { env["MOONWALK_HISTORY"] = Self.history.path }
         if let token {
             env["CLAUDE_CODE_OAUTH_TOKEN"] = token
             env["CLAUDE_CONFIG_DIR"] = home.appending(path: "claude").path
@@ -97,7 +99,10 @@ final class Brain {
         p?.terminate()
     }
 
-    func user(_ text: String, screen: [String: Any]) { send(["t": "user", "text": text, "screen": screen]) }
+    func user(_ text: String, screen: [String: Any], fromApp: Bool) {
+        send(["t": "user", "text": text, "screen": screen, "fromApp": fromApp])
+    }
+    func watched(_ id: Int, ok: Bool) { send(["t": "watched", "id": id, "ok": ok]) }
     /// 앱이 직접 처리한 일을 알려 기억하게 한다.
     func note(_ said: String, place: [String: String]?) {
         var m: [String: Any] = ["t": "note", "said": said]
@@ -127,6 +132,9 @@ final class Brain {
         case "busy": onEvent(.busy)
         case "idle": onEvent(.idle)
         case "say": onEvent(.say(m["text"] as? String ?? ""))
+        case "todos":
+            onEvent(.todos((m["items"] as? [[String: Any]] ?? []).map { ($0["what"] as? String ?? "", $0["state"] as? String ?? "", $0["note"] as? String ?? "") }))
+        case "continue": onEvent(.proceed(m["text"] as? String ?? "", after: (m["after"] as? NSNumber)?.doubleValue ?? 0.3))
         case "step": onEvent(.step(m["text"] as? String ?? ""))
         case "error": onEvent(.error(m["message"] as? String ?? "알 수 없는 오류", auth: m["auth"] as? Bool ?? false))
         case "call":

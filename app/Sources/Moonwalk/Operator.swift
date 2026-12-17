@@ -1,12 +1,13 @@
 import AppKit
 import UniformTypeIdentifiers
+import Vision
 
 /// 모델이 보낸 단계를 실제 조작으로 바꾼다. 누르기 직전에 대상이 그대로인지 다시 확인한다.
 @MainActor
 final class Operator {
     let eyes = Eyes()
     let hands = Hands()
-    private let elements = Elements()
+    let elements = Elements()
     /// 승인 창을 띄우고 답을 기다린다.
     var approve: (String) async -> Bool = { _ in false }
     /// 우리 상태 바가 그 점을 가리면 비켜 준다.
@@ -40,6 +41,9 @@ final class Operator {
     private var seenAt = Date.distantPast
     private var seenApp: pid_t?
     private var actVoice = 0
+    /// 게임처럼 버튼 정보가 없는 창에서 그림으로 읽은 글자. 자리는 전체 그림의 픽셀 기준.
+    private var written: [(text: String, box: CGRect)] = []
+    private var canvas = false
     private var heldFrom = Date.distantPast
     private var heldUntil = Date.distantPast
     private var ahead: (at: Date, work: Task<(image: String?, text: String), Error>)?
@@ -166,8 +170,55 @@ final class Operator {
         }
         let s = try await picture
         shot = s
+        written = []
+        canvas = false
+        if let w = active?.frame, Display.holding(w) == display, scene.items.filter({ w.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) && !$0.name.isEmpty }).count < 6 {
+            canvas = true
+            let k = display.pointsPerPixel, d = display.bounds, seen = w.intersection(d)
+            written = await readText(display, CGRect(x: (seen.minX - d.minX) / k, y: (seen.minY - d.minY) / k, width: seen.width / k, height: seen.height / k))
+        }
         onView(display)
         return (Eyes.jpeg(s.image), describe(scene, display, all))
+    }
+
+    /// 창 부분을 원본 해상도로 잘라 글자를 읽는다. 이 맥 안에서만 처리한다.
+    private func readText(_ display: Display, _ area: CGRect) async -> [(text: String, box: CGRect)] {
+        guard let zoom = try? await eyes.shot(display, region: area) else { return [] }
+        var request = RecognizeTextRequest()
+        request.recognitionLanguages = [.init(identifier: "ko-KR"), .init(identifier: "en-US")]
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        guard let found = try? await request.perform(on: zoom.image) else { return [] }
+        return found.prefix(90).compactMap { o in
+            guard let t = o.topCandidates(1).first, t.confidence > 0.3 else { return nil }
+            let b = o.boundingBox.cgRect
+            return (t.string, CGRect(x: area.minX + b.minX * area.width, y: area.minY + (1 - b.maxY) * area.height,
+                                     width: b.width * area.width, height: b.height * area.height))
+        }
+    }
+
+    private func stillWritten(_ name: String, at p: CGPoint, on display: Display) async -> Bool {
+        let key = Self.appKey(name)
+        guard key.count >= 2 else { return false }
+        let area = CGRect(x: max(0, p.x - 110), y: max(0, p.y - 45), width: 220, height: 90)
+        return await readText(display, area).contains { let t = Self.appKey($0.text); return t.count >= 2 && (t.contains(key) || key.contains(t)) }
+    }
+
+    /// 지금 화면에서 고를 수 있는 것들의 이름. 시각이나 수량처럼 늘 바뀌는 숫자는 뺀다.
+    private func choices() -> [String] {
+        let pressable: Set = ["버튼", "메뉴 버튼", "선택 상자", "체크", "선택", "링크", "탭", "스위치"]
+        let names = scene.items.filter { pressable.contains($0.role) }.map(\.name) + written.map(\.text)
+        var seen = Set<String>()
+        return names.filter { n in
+            let letters = n.filter(\.isLetter).count
+            return letters >= 2 && n.count <= 30 && letters > n.filter(\.isNumber).count && seen.insert(n).inserted
+        }
+    }
+
+    /// 누르려는 자리 둘레에 적힌 글. 가격이나 구매 버튼인지 확인하는 데 쓴다.
+    private func writtenNear(_ s: [String: Any]) -> [String] {
+        guard canvas, let x = number(s["x"]), let y = number(s["y"]) else { return [] }
+        return written.filter { $0.box.insetBy(dx: -26, dy: -18).contains(CGPoint(x: x, y: y)) }.map(\.text)
     }
 
     func look(_ args: [String: Any]) async throws -> Report {
@@ -204,6 +255,8 @@ final class Operator {
         let voice = voiceCount
         actVoice = voice
         let before = frontWindow()?.id
+        let known = choices()
+        let knownApp = scene.pid
         var view = shot?.display ?? frontDisplay()
         touched = nil
         var log: [String] = []
@@ -248,6 +301,13 @@ final class Operator {
         // 창이 늦게 뜨는 앱이 있어 한 번 더 확인한다.
         if let now = frontWindow(), now.id != before, let d = Display.holding(now.frame) { view = d }
         let o = try await observe(view)
+        if scene.pid == knownApp, !known.isEmpty {
+            let fresh = choices().filter { !known.contains($0) }
+            // 화면이 통째로 바뀌었으면 전부 새것이라 짚어 줄 것이 없다.
+            if (1...12).contains(fresh.count) {
+                log.append("방금 새로 나타난 것: " + fresh.map { "'\($0)'" }.joined(separator: ", ") + ". 시킨 일의 목적에 도움이 되는지 살핀다.")
+            }
+        }
         return Report(text: log.joined(separator: "\n") + "\n\n[현재 화면]\n" + o.text, image: o.image, failed: failed, place: await place())
     }
 
@@ -272,7 +332,7 @@ final class Operator {
             let right = s["button"] as? String == "right"
             var (p, label) = try await locate(s)
             let under = await elements.hit(p)
-            let names = (under?.names ?? []) + [label, s["name"] as? String ?? ""].filter { !$0.isEmpty }
+            let names = (under?.names ?? []) + writtenNear(s) + [label, s["name"] as? String ?? ""].filter { !$0.isEmpty }
             if let risk = declared ?? (right ? nil : Guard.click(names: names, bundle: front?.bundleIdentifier ?? "")) {
                 try await confirm(risk)
                 // 승인을 기다리는 사이 화면이 바뀌었을 수 있다.
@@ -419,7 +479,24 @@ final class Operator {
         let p = try screenPoint(x, y)
         if strict, let shot {
             let now = try await eyes.shot(shot.display)
-            if Lens.difference(shot.image, now.image, around: CGPoint(x: x, y: y)) > 24 {
+            let spot = CGPoint(x: x, y: y)
+            let still: Bool
+            if Lens.difference(shot.image, now.image, around: spot) <= 24 {
+                still = true
+            } else if canvas, frontWindow()?.title == scene.window || scene.window.isEmpty {
+                // 게임처럼 쉬지 않고 움직이는 자리는 늘 다르게 보인다. 지금도 움직이는 중이면 바뀐 것으로 치지 않는다.
+                try await Task.sleep(for: .milliseconds(120))
+                let later = try await eyes.shot(shot.display)
+                if Lens.difference(now.image, later.image, around: spot) > 3 {
+                    still = true
+                } else {
+                    // 화면은 달라졌어도 누르려던 글자가 그 자리에 있으면 누른다.
+                    still = await stillWritten(s["name"] as? String ?? "", at: spot, on: shot.display)
+                }
+            } else {
+                still = false
+            }
+            if !still {
                 throw Failure("그 자리의 화면이 바뀌었습니다. 새 화면을 보고 다시 정한다.")
             }
         }
@@ -454,21 +531,28 @@ final class Operator {
         }
     }
 
-    private func findApp(_ name: String) -> URL? {
-        let key = name.lowercased().replacingOccurrences(of: " ", with: "")
-        guard !key.isEmpty else { return nil }
-        func matches(_ s: String?) -> Bool { s?.lowercased().replacingOccurrences(of: " ", with: "") == key }
-        let open = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
-        var url = open.first { matches($0.localizedName) || matches($0.bundleURL?.deletingPathExtension().lastPathComponent) }?.bundleURL
-        if url == nil {
-            let folders = ["/Applications", "/System/Applications", "/Applications/Utilities", "/System/Applications/Utilities",
-                           NSHomeDirectory() + "/Applications", "/System/Library/CoreServices"]
-            let apps = folders.flatMap { f in
-                ((try? FileManager.default.contentsOfDirectory(atPath: f)) ?? []).filter { $0.hasSuffix(".app") }.map { URL(filePath: f).appending(path: $0) }
-            }
-            url = apps.first { matches($0.deletingPathExtension().lastPathComponent) || matches(FileManager.default.displayName(atPath: $0.path)) }
+    /// 띄어쓰기와 문장 부호를 빼고 견준다. "쿠키런 크럼블"과 "쿠키런: 크럼블"은 같은 앱이다.
+    static func appKey(_ s: String) -> String { s.lowercased().filter { $0.isLetter || $0.isNumber } }
+
+    static func installedApps() -> [URL] {
+        let folders = ["/Applications", "/System/Applications", "/Applications/Utilities", "/System/Applications/Utilities",
+                       NSHomeDirectory() + "/Applications", "/System/Library/CoreServices"]
+        return folders.flatMap { f in
+            ((try? FileManager.default.contentsOfDirectory(atPath: f)) ?? []).filter { $0.hasSuffix(".app") }.map { URL(filePath: f).appending(path: $0) }
         }
-        return url
+    }
+
+    static func appNames(_ u: URL) -> [String] {
+        [u.deletingPathExtension().lastPathComponent, FileManager.default.displayName(atPath: u.path).replacingOccurrences(of: ".app", with: "")]
+            .map(appKey).filter { !$0.isEmpty }
+    }
+
+    private func findApp(_ name: String) -> URL? {
+        let key = Self.appKey(name)
+        guard !key.isEmpty else { return nil }
+        let open = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
+        return open.first { Self.appKey($0.localizedName ?? "") == key || $0.bundleURL.map { Self.appNames($0).contains(key) } == true }?.bundleURL
+            ?? Self.installedApps().first { Self.appNames($0).contains(key) }
     }
 
     private func openApp(_ name: String) async throws -> String {
@@ -522,6 +606,10 @@ final class Operator {
             lines.append(line + " (\(x),\(y))" + (e.focused ? " 입력 중" : ""))
         }
         if scene.items.isEmpty { lines.append("요소 목록 없음. 이미지 좌표를 쓴다.") }
+        if canvas {
+            lines.append("버튼 정보가 없는 창이라 그림에서 읽은 글자다. 번호가 없으니 x, y 좌표로 누르고, 글자가 있는 버튼이면 name 에 그 글자를 적는다. 화면이 움직여도 앱이 그 글자를 확인하고 누른다. 잘못 읽었을 수 있다.")
+            lines += written.map { "\"\($0.text)\" (\(Int($0.box.midX)),\(Int($0.box.midY)))" }
+        }
         return lines.joined(separator: "\n")
     }
 

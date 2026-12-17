@@ -11,6 +11,9 @@ final class Hands {
     private(set) var lastUserPress = Date.distantPast
     private var monitors: [Any] = []
 
+    /// 사용자가 마우스나 키보드를 쓰지 않은 지 얼마나 됐는지.
+    var userIdle: TimeInterval { Date().timeIntervalSince(max(lastUserMove, lastUserPress)) }
+
     func watchUser() {
         let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDown, .leftMouseDragged, .rightMouseDown, .scrollWheel, .keyDown]
         if let m = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] e in

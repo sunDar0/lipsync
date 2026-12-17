@@ -10,6 +10,8 @@ final class PanelModel: ObservableObject {
     /// 지금 하고 있는 단계.
     @Published var step = ""
     @Published var speaks = false
+    /// 여러 일이 겹쳤거나 지켜보는 일이 있을 때의 목록.
+    @Published var todos: [(what: String, state: String, note: String)] = []
     /// 마이크가 켜져 있다. 작업 중에도 계속 듣는다.
     @Published var hearing = false
     @Published var question: String?
@@ -118,12 +120,22 @@ struct PanelView: View {
                 }
                 .buttonStyle(.plain).help(model.speaks ? "답을 소리로도 읽음" : "답을 글로만 표시")
                 .accessibilityLabel(model.speaks ? "음성 답변 끄기" : "음성 답변 켜기")
-                if model.mode == .working || model.mode == .speaking {
+                if model.mode == .working || model.mode == .speaking || model.todos.contains(where: { $0.state == "keep" }) {
                     Button("정지", action: model.onStop).help("Esc 두 번 또는 \"정지\"")
                 }
             }
             if model.mode == .working, !model.step.isEmpty {
                 Text(model.step).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            ForEach(model.todos.suffix(6).indices, id: \.self) { i in
+                let t = model.todos[i]
+                let (icon, label) = switch t.state {
+                case "now": ("play.fill", "하는 중")
+                case "watch": ("hourglass", "끝나면 알림")
+                case "keep": ("repeat", "멈출 때까지")
+                default: ("circle", "다음 차례")
+                }
+                Label("\(label): \(t.what)" + (t.note.isEmpty ? "" : " – \(t.note)"), systemImage: icon).font(.caption).foregroundStyle(.secondary).lineLimit(2)
             }
             if !model.reply.isEmpty {
                 Text(model.reply).font(.body).lineLimit(16).fixedSize(horizontal: false, vertical: true)

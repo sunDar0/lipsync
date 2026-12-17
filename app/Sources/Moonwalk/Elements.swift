@@ -31,6 +31,25 @@ actor Elements {
         return (Self.string(w, kAXTitleAttribute), url?.isFileURL == true ? url!.path(percentEncoded: false) : raw)
     }
 
+    /// 앱의 창들에 이 글이 보이는지. 다 훑지 못했고 찾지도 못했으면 모른다는 뜻으로 nil.
+    func contains(pid: pid_t, text: String) -> Bool? {
+        let root = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(root, 0.25)
+        var raw: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(root, kAXWindowsAttribute as CFString, &raw) == .success,
+              var queue = raw as? [AXUIElement], !queue.isEmpty else { return nil }
+        let deadline = Date().addingTimeInterval(1)
+        var head = 0
+        while head < queue.count {
+            guard Date() < deadline else { return nil }
+            let node = queue[head]
+            head += 1
+            if let v = Self.values(node), [v[1], v[2], v[3]].contains(where: { ($0 as? String)?.localizedCaseInsensitiveContains(text) == true }) { return true }
+            queue += Self.children(node)
+        }
+        return false
+    }
+
     private static let maxItems = 140
     private static let budget: TimeInterval = 0.45
     private static let roles: [String: String] = [

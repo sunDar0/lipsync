@@ -85,7 +85,7 @@ final class Lens: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
     let display: Display
     init(_ display: Display) { self.display = display }
 
-    private let queue = DispatchQueue(label: "voicepilot.eyes")
+    private let queue = DispatchQueue(label: "moonwalk.eyes")
     private let context = CIContext(options: [.cacheIntermediates: false])
     private var stream: SCStream?
     private var latest: CVPixelBuffer?
