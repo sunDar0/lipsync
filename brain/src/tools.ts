@@ -164,24 +164,29 @@ export const makeMacServer = () => createSdkMcpServer({
         what: z.string().min(2).max(120).optional().describe('처음 시작할 때: 무엇을 계속하는지'),
         progress: z.string().max(300).optional().describe('지금 단계와 수치, 이번 차례에 한 일, 다음 차례에 할 일. 진전이 있는지 다음에 견줄 수 있게 숫자로 적는다'),
         order: z.string().max(200).optional().describe('계속하는 동안 사용자가 새로 덧붙인 지시. 다음 차례에도 지킬 수 있게 무엇을 어떻게 바꾸는지 풀어서 적는다'),
-        better: z.string().max(200).optional().describe('차례를 마칠 때 꼭 적는다. 이번에 본 화면들에서 목적에 도움이 되는데 아직 안 한 것. 없으면 없음'),
+        better: z.string().max(200).optional().describe('이번에 본 화면들에서 목적에 도움이 되는데 아직 안 한 것이 있을 때만 적는다'),
+        stuck: z.string().max(300).optional().describe('이번 차례에 지거나, 실패하거나, 막혀서 넘지 못한 것이 있을 때만 적는다. 무엇을 하다가 어떻게 안 됐는지, 무엇을 해 봤는지. 적으면 감독이 살펴보고 넘을 방법을 찾아 준다'),
         wait_sec: z.number().min(1).max(600).optional().describe('다음 차례까지 쉴 시간. 바로 할 일이 남았으면 1, 저절로 진행되는 동안이면 길게'),
       },
-      async ({ id, what, progress, order, better, wait_sec }) =>
-        local(() => {
-          if (progress !== undefined && !better) throw new Error('better 가 빠졌다. 이번에 본 화면을 떠올려, 목적에 도움이 되는데 아직 안 한 것을 적는다.')
-          const missed = better && !/^없음/.test(better) ? ` / 다음에 먼저 할 것: ${better}` : ''
-          if (progress !== undefined) progress += missed
+      async ({ id, what, progress, order, better, stuck, wait_sec }) => {
+        // 처음 시작할 때 감독이 이 일을 잘한다는 것이 무엇인지 정한다. 비서는 그 기준으로 진전을 잰다.
+        const fresh = id === undefined && !todos.keeping() && !!what
+        const aim = fresh ? await work.aim(what!) : ''
+        return local(() => {
+          if (progress !== undefined && better) progress += ` / 다음에 먼저 할 것: ${better}`
+          if (stuck) work.gotStuck(stuck)
           const patch = { state: 'keep' as const, ...(progress !== undefined && { note: progress }), wait: wait_sec ?? 3 }
           const now = todos.keeping()
           if (order) Object.assign(patch, { orders: [...(now?.orders ?? []), order].slice(-8) })
           if (id !== undefined) todos.set(id, patch)
           else if (now) todos.set(now.id, { ...patch, ...(what && { what }) })
-          else if (what) todos.add(what, 'keep', { note: progress ?? '', wait: wait_sec ?? 3, ...(order && { orders: [order] }) })
+          else if (what) todos.add(what, 'keep', { note: progress ?? '', wait: wait_sec ?? 3, ...(order && { orders: [order] }), ...(aim && { aim }) })
           else throw new Error('처음 시작할 때는 what 이 있어야 한다.')
-          work.record(`계속하는 일: ${what ?? ''} ${progress ?? ''} ${order ? `지시: ${order}` : ''}`)
-          return '적었다. 이번 차례를 마쳤으면 답을 마친다. 다음 차례는 앱이 시킨다.'
-        }),
+          work.record(`계속하는 일: ${what ?? ''} ${progress ?? ''} ${order ? `지시: ${order}` : ''} ${stuck ? `막힌 것: ${stuck}` : ''}`)
+          if (aim) return `적었다. 감독이 정한 기준이다. 이 기준으로 진전을 재고 그대로 따른다.\n${aim}`
+          return stuck ? '적었다. 막힌 것은 감독이 살펴본다. 답을 마치면 감독의 말이 온다.' : '적었다. 이번 차례를 마쳤으면 답을 마친다. 다음 차례는 앱이 시킨다.'
+        })
+      },
     ),
     tool(
       'todo',
@@ -215,8 +220,14 @@ export const makeMacServer = () => createSdkMcpServer({
     tool(
       'consult',
       '깊이 생각하는 감독에게 묻는다. 감독은 지금 화면과 이번에 한 일을 보고, 필요하면 직접 조사해서, 사용자가 정말 바라는 것과 그것을 가장 잘하는 방법을 알려 준다. 뜻이 여러 가지일 수 있는 말, 처음 해 보는 일, 요령에 따라 결과가 달라지는 일, 해 본 방법이 통하지 않을 때 쓴다. 결과가 뻔한 일에는 쓰지 않는다.',
-      { question: z.string().min(2).max(600).describe('무엇을 알고 싶은지. 이미 해 본 것과 막힌 곳이 있으면 함께 적는다') },
-      async ({ question }) => ({ content: [{ type: 'text' as const, text: await work.consult(question) }] }),
+      {
+        question: z.string().min(2).max(600).describe('무엇을 알고 싶은지'),
+        tried: z.array(z.object({
+          how: z.string().min(2).max(160).describe('해 본 방법'),
+          short: z.string().min(2).max(160).describe('얼마나 모자랐는지. 화면에서 읽은 수치나 모습'),
+        })).max(10).optional().describe('막혀서 물을 때: 해 본 방법들과 그때마다 모자란 정도. 감독이 방법 문제인지, 지금은 불가능한지, 이 도구로는 불가능한지 판정한다'),
+      },
+      async ({ question, tried }) => ({ content: [{ type: 'text' as const, text: await work.consult(question, tried ?? []) }] }),
     ),
     tool(
       'learn',
@@ -227,7 +238,7 @@ export const makeMacServer = () => createSdkMcpServer({
           kind: z.enum(notes.KINDS),
           text: z.string().min(2).max(240).describe('다음에도 쓸 수 있는 한 가지 사실. 짐작이면 짐작이라고 적는다. 좌표, 개인 정보, 이번에만 맞는 값은 적지 않는다'),
         })).max(12).default([]),
-        remove: z.array(z.number().int()).max(40).default([]).describe('틀렸거나 합친 줄의 번호'),
+        remove: z.array(z.number().int()).max(60).default([]).describe('틀렸거나 합친 줄의 번호'),
       },
       async ({ app, add, remove }) =>
         local(() => {

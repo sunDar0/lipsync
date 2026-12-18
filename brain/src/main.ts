@@ -96,7 +96,7 @@ let trouble = false
 let troubles = 0
 const KEEP_MARK = '[앱 알림] 계속하는 일의 다음 차례다.'
 const keepText = (t: todos.Todo, more: string) =>
-  `${KEEP_MARK}${more}\n${todos.text([t])}\n한 차례는 조작 열 번 안팎으로 한다. 예상과 달랐던 것과 새로 알게 된 것을 learn 으로 적은 뒤, keep 으로 진행을 적고 마친다. 크게 달라진 것이 없으면 (무시) 만 답한다.`
+  `${KEEP_MARK}${more}\n${todos.text([t])}\n한 차례는 뜻이 통하는 한 단위다. 막힌 것을 풀려고 알아보고 다시 해 보는 일은 중간에 끊지 말고 끝까지 한다. 예상과 달랐던 것과 새로 알게 된 것을 learn 으로 적은 뒤, keep 으로 진행을 적고 마친다. 크게 달라진 것이 없으면 (무시) 만 답한다.`
 function afterTurn(answer: string) {
   const left = todos.pending()
   if (!left.length) {
@@ -256,6 +256,8 @@ async function read(current: Query) {
           continue
         }
         const unseen = work.wentUnseen()
+        const better = work.fixedAnswer()
+        if (better) held = better
         if (held) say(unseen ? `${held} 다만 결과를 따로 확인하지는 못했습니다.` : held)
         held = ''
         const answer = closeTurn()
@@ -354,7 +356,7 @@ whenForgotten((gone) => {
 })
 loadRecent()
 carryOver = pastText()
-whenSearched((q) => work.record(`검색: ${q}`))
+whenSearched((q) => work.record(`찾아봄: ${q}`))
 work.whenReturned(() => {
   if (deeper || EFFORT_AFTER_RETURN === EFFORT) return
   deeper = true

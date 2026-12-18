@@ -13,7 +13,7 @@ export type Kind = (typeof KINDS)[number]
 interface Note { app: string; items: { kind: Kind; text: string }[] }
 
 const folder = join(process.env.MOONWALK_GUIDES || join(homedir(), 'Library/Application Support/Moonwalk/guides'), 'programs')
-const MAX_ITEMS = 40
+const MAX_ITEMS = 60
 
 const key = (s: string) => s.normalize('NFC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
 const line = (s: string) => s.replace(/\s+/g, ' ').trim()

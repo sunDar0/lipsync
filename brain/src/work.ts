@@ -22,6 +22,16 @@ let returns = 0
 let keepRounds = 0
 let repeating = false
 let onReturn: () => void = () => {}
+let stuck = ''
+/** 비서가 막혔다고 적었다. 이번 차례는 감독이 반드시 본다. */
+export const gotStuck = (what: string) => void (stuck = what)
+let fixed = ''
+/** 감독이 통과시키며 바로잡아 준 답. 한 번 가져가면 지운다. */
+export function fixedAnswer(): string {
+  const text = fixed
+  fixed = ''
+  return text
+}
 let unseen = false
 /** 감독이 결과를 보지 못한 채 끝났는지. 한 번 묻고 나면 지운다. */
 export function wentUnseen(): boolean {
@@ -37,16 +47,22 @@ export const whenReturned = (f: () => void) => void (onReturn = f)
 export function begin(text: string, front: string, isRepeat: boolean) {
   said = text
   if (front) app = front
+  advisor.setFront(app)
   repeating = isRepeat
   if (isRepeat) keepRounds++
 }
 
 export function reset() {
   log = []
+  stuck = ''
   acts = unjudged = returns = 0
 }
 
-export const setFront = (name: string) => void (name && (app = name))
+export function setFront(name: string) {
+  if (!name) return
+  app = name
+  advisor.setFront(name)
+}
 export const front = () => app
 
 /** 있었던 일을 적는다. 감독이 무엇을 했는지 알 수 있게 한다. */
@@ -79,11 +95,21 @@ function facts(answer?: string): string {
 }
 
 /** 비서가 도움을 청했다. 감독이 화면을 보고 뜻을 헤아려 방법을 알려 준다. */
-export async function consult(question: string): Promise<string> {
+export async function consult(question: string, tried: { how: string; short: string }[] = []): Promise<string> {
   send({ t: 'step', text: '깊이 생각하는 중' })
-  const text = await advisor.ask([...(await advisor.screen()), { type: 'text', text: `[상담]\n${facts()}\n\n비서의 물음: ${question}` }], 240)
+  for (const t of tried) record(`해 본 것: ${t.how} ⇒ 모자란 정도: ${t.short}`)
+  const stuck = tried.length ? '\n\n비서는 막혀 있다. 위에 적힌 해 본 것과 모자란 정도를 보고 판정한다.' : ''
+  const text = await advisor.ask([...(await advisor.screen()), { type: 'text', text: `[상담]\n${facts()}\n\n비서의 물음: ${question}${stuck}` }], 240)
   record(`감독에게 물음: ${question} → ${text ? '답을 받음' : '답이 없음'}`)
   return text ? `${text}\n\n(감독이 화면을 다시 보았다. 요소 번호가 바뀌었을 수 있으니 조작하기 전에 look 으로 다시 본다.)` : '감독이 답하지 못했다. 스스로 판단해서 한다.'
+}
+
+/** 계속하는 일을 시작할 때, 이 일을 잘한다는 것이 무엇인지 감독이 정한다. */
+export async function aim(what: string): Promise<string> {
+  send({ t: 'step', text: '무엇을 이루면 잘하는 것인지 정하는 중' })
+  const text = await advisor.ask([...(await advisor.screen()), { type: 'text', text: `[기준]\n${facts()}\n\n비서가 시작하려는 계속하는 일: ${what}` }], 240)
+  record(`감독이 기준을 정함: ${text ? text.slice(0, 200) : '답이 없음'}`)
+  return text.slice(0, 900)
 }
 
 /** 예, 아니오로 답할 수 있는 뜻풀이를 감독에게 묻는다. 답을 받지 못하면 undefined. */
@@ -112,11 +138,13 @@ export const finish: HookCallbackMatcher = {
   hooks: [
     async (input) => {
       if (input.hook_event_name !== 'Stop' || !unjudged || returns >= MAX_RETURNS) return {}
-      if (repeating && keepRounds % KEEP_EVERY) {
+      // 계속하는 일은 가끔만 살피지만, 막혔다고 적은 차례는 반드시 살핀다.
+      if (repeating && keepRounds % KEEP_EVERY && !stuck) {
         unjudged = 0
         return {}
       }
       unjudged = 0
+      stuck = ''
       send({ t: 'step', text: '결과를 살펴보는 중' })
       let verdict = ''
       try {
@@ -127,7 +155,11 @@ export const finish: HookCallbackMatcher = {
       console.error(`감독의 판정: ${verdict.slice(0, 400) || '(없음)'}`)
       // 판정을 받지 못했으면 그대로 끝내되, 확인하지 못했다는 사실을 답에 붙인다.
       if (!verdict.trim()) unseen = true
-      if (!/^\s*되돌림/.test(verdict)) return {}
+      if (!/^\s*되돌림/.test(verdict)) {
+        // 통과시키면서 답의 말을 바로잡아 주었으면 그 답을 내보낸다.
+        fixed = /^답:\s*([\s\S]+)$/m.exec(verdict)?.[1]?.trim() ?? ''
+        return {}
+      }
       returns++
       onReturn()
       const reason = verdict.replace(/^\s*되돌림\s*/, '').trim()

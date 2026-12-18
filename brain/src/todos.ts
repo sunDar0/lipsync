@@ -14,6 +14,8 @@ export interface Todo {
   wait?: number
   /** 계속하는 동안 사용자가 덧붙인 지시. 대화가 새로 시작돼도 남는다. */
   orders?: string[]
+  /** keep 상태일 때 감독이 정한, 이 일을 잘한다는 기준. */
+  aim?: string
 }
 
 const NAMES: Record<State, string> = {
@@ -69,5 +71,5 @@ export function forgetFinished() {
 }
 
 export function text(list = items): string {
-  return list.map((t) => `[${t.id}] ${NAMES[t.state]}: ${t.what}${t.note ? ` (${t.note})` : ''}${t.orders?.length ? `\n    사용자가 덧붙인 지시: ${t.orders.join(' / ')}` : ''}`).join('\n')
+  return list.map((t) => `[${t.id}] ${NAMES[t.state]}: ${t.what}${t.note ? ` (${t.note})` : ''}${t.orders?.length ? `\n    사용자가 덧붙인 지시: ${t.orders.join(' / ')}` : ''}${t.aim ? `\n    잘한다는 기준(감독이 정함): ${t.aim}` : ''}`).join('\n')
 }

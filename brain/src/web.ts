@@ -50,13 +50,14 @@ const before: HookCallbackMatcher = {
 }
 
 const after: HookCallbackMatcher = {
-  matcher: 'WebSearch',
+  matcher: 'WebSearch|WebFetch',
   hooks: [
     async (input) => {
-      if (input.hook_event_name === 'PostToolUse') {
-        learnHosts(input.tool_response)
-        onSearch((input.tool_input as { query?: string }).query ?? '')
-      }
+      if (input.hook_event_name !== 'PostToolUse') return {}
+      // 읽은 글에 걸린 링크도 따라가 볼 수 있다. 주소에 긴 값을 실어 보내는 것은 여전히 막힌다.
+      learnHosts(input.tool_response)
+      const args = input.tool_input as { query?: string; url?: string }
+      onSearch(input.tool_name === 'WebSearch' ? (args.query ?? '') : `읽음 ${args.url ?? ''}`)
       return {}
     },
   ],

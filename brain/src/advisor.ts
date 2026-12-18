@@ -42,6 +42,10 @@ class Inbox implements AsyncIterable<SDKUserMessage> {
   }
 }
 
+let front = ''
+/** 지금 앞에 있는 프로그램의 이름. */
+export const setFront = (name: string) => void (name && (front = name))
+
 /** 감독은 보고, 조사하고, 노트에 남길 수만 있다. 조작은 하지 못한다. */
 const makeEyes = () => createSdkMcpServer({
   name: 'eyes',
@@ -76,14 +80,16 @@ const makeEyes = () => createSdkMcpServer({
       'learn',
       '프로그램의 노트에 다음에 더 잘하게 해 줄 것을 적거나 고친다. 그 프로그램이 앞에 나오면 비서에게 자동으로 보인다.',
       {
-        app: z.string().min(1).max(60).describe('앞쪽 앱 이름 그대로. 웹 서비스면 그 서비스 이름'),
+        app: z.string().min(1).max(60).optional().describe('앞에 있는 프로그램의 노트에 적을 때는 비운다. 다른 프로그램이나 웹 서비스의 노트일 때만 그 이름을 적는다'),
         add: z.array(z.object({ kind: z.enum(notes.KINDS), text: z.string().min(2).max(240) })).max(12).default([]),
-        remove: z.array(z.number().int()).max(40).default([]).describe('틀렸거나 합친 줄의 번호'),
+        remove: z.array(z.number().int()).max(60).default([]).describe('틀렸거나 합친 줄의 번호'),
       },
       async ({ app, add, remove }) => {
         try {
-          const text = notes.learn(app, add, remove)
-          send({ t: 'step', text: `배운 것을 적었어요: ${app}` })
+          // 같은 프로그램의 노트가 이름이 달라 둘로 갈리지 않게, 앞에 있는 프로그램은 앱이 아는 이름으로 적는다.
+          const name = app ?? front
+          const text = notes.learn(name, add, remove)
+          send({ t: 'step', text: `배운 것을 적었어요: ${name}` })
           return { content: [{ type: 'text' as const, text }] }
         } catch (e) {
           return { content: [{ type: 'text' as const, text: e instanceof Error ? e.message : String(e) }], isError: true }
