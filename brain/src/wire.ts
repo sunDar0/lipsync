@@ -7,8 +7,11 @@ export interface Screen { image?: string; text: string }
 /** 조작이 끝났을 때 앞에 있던 창. document 는 파일 경로나 웹 주소. */
 export interface Place { app: string; window: string; document: string }
 
+/** 앞 말이 끝나고 after 초 만에 이어진 말이다. 한 문장이 쉬는 사이에 끊겼을 수 있다. */
+export interface Follow { before: string; after: number }
+
 export type FromApp =
-  | { t: 'user'; text: string; screen: Screen; fromApp?: boolean }
+  | { t: 'user'; text: string; screen: Screen; fromApp?: boolean; follow?: Follow }
   | { t: 'result'; id: number; text: string; image?: string; error?: boolean; place?: Place }
   | { t: 'forget' }
   | { t: 'watched'; id: number; ok: boolean }

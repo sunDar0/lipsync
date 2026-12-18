@@ -99,7 +99,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.op.prepare()
         }
         ears.onPartial = { [weak self] t in self?.partial(t) }
-        ears.onUtterance = { [weak self] t in self?.utterance(t, spoken: true) }
+        ears.onUtterance = { [weak self] t, rest in self?.utterance(t, spoken: true, rest: rest) }
         model.onStop = { [weak self] in self?.stopAll() }
         model.onAnswer = { [weak self] ok in self?.reply(ok) }
         model.onToggle = { [weak self] in self?.toggleListening() }
@@ -140,10 +140,16 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return v == .distantPast ? "" : String(format: " (말 끝난 뒤 %.2f초)", Date().timeIntervalSince(v))
     }
 
-    func utterance(_ text: String, spoken: Bool = false) {
+    func utterance(_ text: String, spoken: Bool = false, rest: TimeInterval? = nil) {
         defer { op.release() }
-        probe?.log("들음: \(text)" + sinceVoice)
+        // 잠깐 쉬었다 이어진 말이면 앞 말과 함께 넘겨 한 문장으로 이해하게 한다.
+        // 이어지는 말인지는 쉰 시간으로 자르지 않고 Claude 가 정한다. 여기서는 사실만 넘긴다.
+        let before = rest == nil ? nil : lastHeard
+        if spoken { lastHeard = text }
+        probe?.log("들음: \(text)" + sinceVoice + (before.map { " (앞 말 \"\($0)\" 뒤 \(String(format: "%.1f", rest ?? 0))초)" } ?? ""))
         model.heard = text
+        // 끝맺지 않은 말에 이어진 뒷부분은 혼자서는 뜻이 다를 수 있어 앱이 바로 처리하지 않는다.
+        let tail = (rest ?? .infinity) <= Self.tailWithin && (before.map(Phrases.soundsUnfinished) ?? false)
         if Phrases.isStop(text) {
             if busy || keeping || answer != nil { stopAll() }
             return
@@ -158,6 +164,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             model.reply = on ? "답을 소리로도 읽어 드릴게요." : "이제 글로만 보여 드릴게요."
             return
         }
+        if tail { return askClaude(text, before: before, rest: rest) }
         if !busy, let down = Phrases.scroll(text) {
             spawn { try? await self.op.quickScroll(down: down) }
             return
@@ -170,8 +177,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !busy, let step = Phrases.instant(text, app: op.hasApp, browser: Self.browsers.contains(op.frontBundle)) {
             return instant(text, step)
         }
-        askClaude(text)
+        askClaude(text, before: before, rest: rest)
     }
+
+    /// 끝맺지 않은 말 뒤 이 시간(초) 안에 온 말은 앱이 바로 처리하지 않고 Claude 에게 넘긴다.
+    private static let tailWithin = 30.0
+    private var lastHeard: String?
 
     private static let browsers: Set = ["com.google.Chrome", "com.apple.Safari", "company.thebrowser.Browser", "com.microsoft.edgemac", "org.mozilla.firefox", "com.brave.Browser"]
 
@@ -197,7 +208,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func askClaude(_ text: String, fromApp: Bool = false) {
+    private func askClaude(_ text: String, fromApp: Bool = false, before: String? = nil, rest: TimeInterval? = nil) {
         guard brain.running else {
             setBusy(false)
             show("Claude 와 연결돼 있지 않습니다. 메뉴에서 토큰을 확인해 주세요.")
@@ -213,7 +224,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let o = try await op.prepared()
                 var screen: [String: Any] = ["text": o.text]
                 screen["image"] = o.image
-                brain.user(text, screen: screen, fromApp: fromApp)
+                brain.user(text, screen: screen, fromApp: fromApp, before: before, rest: rest)
                 probe?.log("Claude 에 보냄" + sinceVoice)
             } catch {
                 show(error.localizedDescription)
@@ -640,6 +651,14 @@ enum Phrases {
         return s.split(separator: " ").contains { w in
             w.range(of: "^[영공일이삼사오육칠팔구십백천만억]+(?:하기|원|시|분|개|번|월|일|년|명|장|쪽)?(?:에|을|를|은|는|부터|까지|으로|로)?$", options: .regularExpression) != nil && w != "이" && w != "일"
         }
+    }
+
+    /// 뒤에 말이 더 이어질 꼴로 끝났는지. 흔한 낱말의 끝과 겹치는 한 글자 조사는 넣지 않는다.
+    static func soundsUnfinished(_ s: String) -> Bool {
+        let t = bare(s)
+        guard t.count >= 4, !isStop(s), scroll(s) == nil, !soundsComplete(s) else { return false }
+        return ["고", "을", "를", "은", "는", "에", "로", "랑", "에서", "해서", "아서", "어서", "면서", "려고", "도록", "지만", "하면", "으면", "되면", "나면",
+                "는데", "은데", "인데", "한데", "던데", "니까", "다가", "부터", "까지", "한테", "에게", "처럼", "그리고", "다음에", "그다음"].contains(where: t.hasSuffix)
     }
 
     /// 시키는 말이나 묻는 말이 끝맺어졌는지. 이어지는 "~하고", "~해서"는 끝이 아니다.

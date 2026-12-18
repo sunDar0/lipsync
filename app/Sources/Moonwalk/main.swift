@@ -22,7 +22,7 @@ if let path = value("--transcribe") {
         let begin = Date()
         func at() -> String { String(format: "[%5.2f]", Date().timeIntervalSince(begin)) }
         ears.onPartial = { model.heard = $0; print(at(), "듣는 중:", $0) }
-        ears.onUtterance = { print(at(), "한 마디:", $0) }
+        ears.onUtterance = { text, rest in print(at(), "한 마디:", text, rest.map { String(format: "(앞 마디 뒤 %.1f초)", $0) } ?? "") }
         do { try await ears.play(file: URL(filePath: path)); exit(0) } catch { print(error.localizedDescription); exit(1) }
     }
     app.run()
@@ -34,7 +34,7 @@ if let path = value("--transcribe") {
                 let ears = Ears()
                 ears.wantsEchoCancelling = on
                 var heard: [String] = []
-                ears.onUtterance = { heard.append($0) }
+                ears.onUtterance = { text, _ in heard.append(text) }
                 try await ears.start()
                 try await Task.sleep(for: .seconds(2))
                 let quiet = await ears.measure(seconds: 1.5)

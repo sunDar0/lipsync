@@ -1,0 +1,195 @@
+import { createSdkMcpServer, query, tool, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
+import { z } from 'zod'
+import * as notes from './notes.ts'
+import { ADVISOR_PROMPT } from './prompt.ts'
+import { webHooks } from './web.ts'
+import { callApp, send } from './wire.ts'
+
+/**
+ * 깊이 생각하는 감독. 조작하는 비서는 빠르게 움직이고, 뜻을 헤아리고 결과를 판정하는 일은 감독이 한다.
+ * 코드가 낱말이나 횟수로 가르던 판단을 모두 여기로 옮겼다.
+ */
+const MODEL = process.env.MOONWALK_ADVISOR_MODEL || process.env.MOONWALK_MODEL || 'claude-opus-5-5'
+const EFFORT = (process.env.MOONWALK_ADVISOR_EFFORT || 'high') as 'low' | 'medium' | 'high'
+/** 화면 그림이 쌓이면 느려지므로 이만큼 물으면 새 대화로 바꾼다. */
+const MAX_ASKS = 12
+
+type Block = { type: 'text'; text: string } | { type: 'image'; source: { type: 'base64'; media_type: 'image/jpeg'; data: string } }
+
+class Inbox implements AsyncIterable<SDKUserMessage> {
+  private queue: SDKUserMessage[] = []
+  private wake: (() => void) | null = null
+  private closed = false
+  push(m: SDKUserMessage) {
+    this.queue.push(m)
+    this.wake?.()
+  }
+  close() {
+    this.closed = true
+    this.wake?.()
+  }
+  async *[Symbol.asyncIterator]() {
+    while (true) {
+      const next = this.queue.shift()
+      if (next) {
+        yield next
+        continue
+      }
+      if (this.closed) return
+      await new Promise<void>((r) => (this.wake = r))
+      this.wake = null
+    }
+  }
+}
+
+/** 감독은 보고, 조사하고, 노트에 남길 수만 있다. 조작은 하지 못한다. */
+const makeEyes = () => createSdkMcpServer({
+  name: 'eyes',
+  version: '0.1.0',
+  alwaysLoad: true,
+  tools: [
+    tool(
+      'look',
+      '지금 화면을 본다. region 을 주면 그 부분만 확대해서 본다. 결과를 꼼꼼히 확인할 때 쓴다.',
+      {
+        display: z.number().int().optional(),
+        region: z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() }).optional().describe('전체 화면 이미지의 픽셀 기준 영역'),
+      },
+      async (args) => {
+        const r = await callApp('look', args)
+        return {
+          content: [{ type: 'text' as const, text: r.text }, ...(r.image ? [{ type: 'image' as const, data: r.image, mimeType: 'image/jpeg' }] : [])],
+          isError: r.error === true,
+        }
+      },
+    ),
+    tool(
+      'menus',
+      '앞쪽 앱의 메뉴 전체를 열지 않고 읽는다. 이 프로그램에 어떤 기능이 있는지 알아볼 때 쓴다.',
+      { query: z.string().optional() },
+      async (args) => {
+        const r = await callApp('menus', args)
+        return { content: [{ type: 'text' as const, text: r.text }], isError: r.error === true }
+      },
+    ),
+    tool(
+      'learn',
+      '프로그램의 노트에 다음에 더 잘하게 해 줄 것을 적거나 고친다. 그 프로그램이 앞에 나오면 비서에게 자동으로 보인다.',
+      {
+        app: z.string().min(1).max(60).describe('앞쪽 앱 이름 그대로. 웹 서비스면 그 서비스 이름'),
+        add: z.array(z.object({ kind: z.enum(notes.KINDS), text: z.string().min(2).max(240) })).max(12).default([]),
+        remove: z.array(z.number().int()).max(40).default([]).describe('틀렸거나 합친 줄의 번호'),
+      },
+      async ({ app, add, remove }) => {
+        try {
+          const text = notes.learn(app, add, remove)
+          send({ t: 'step', text: `배운 것을 적었어요: ${app}` })
+          return { content: [{ type: 'text' as const, text }] }
+        } catch (e) {
+          return { content: [{ type: 'text' as const, text: e instanceof Error ? e.message : String(e) }], isError: true }
+        }
+      },
+    ),
+  ],
+})
+
+let inbox: Inbox | null = null
+let asks = 0
+let waiting: ((text: string) => void) | null = null
+let line: Promise<unknown> = Promise.resolve()
+
+function childEnv(): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = { ...process.env }
+  delete env.ANTHROPIC_API_KEY
+  delete env.ANTHROPIC_AUTH_TOKEN
+  env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1'
+  env.ENABLE_CLAUDEAI_MCP_SERVERS = 'false'
+  return env
+}
+
+function open() {
+  const mine = new Inbox()
+  inbox = mine
+  asks = 0
+  const session = query({
+    prompt: mine,
+    options: {
+      model: MODEL,
+      effort: EFFORT,
+      systemPrompt: ADVISOR_PROMPT,
+      tools: ['WebSearch', 'WebFetch'],
+      hooks: webHooks,
+      mcpServers: { eyes: makeEyes() },
+      strictMcpConfig: true,
+      allowedTools: ['mcp__eyes', 'WebSearch', 'WebFetch'],
+      maxTurns: 30,
+      permissionMode: 'dontAsk',
+      settingSources: [],
+      persistSession: false,
+      env: childEnv(),
+      stderr: (l) => console.error(l),
+    },
+  })
+  void (async () => {
+    let said: string[] = []
+    try {
+      for await (const m of session) {
+        if (m.type === 'assistant') {
+          for (const b of m.message.content) if (b.type === 'text' && b.text.trim()) said.push(b.text.trim())
+        } else if (m.type === 'result') {
+          // 조사하는 동안 흘린 말이 아니라 마지막에 한 말이 답이다.
+          waiting?.(said.at(-1) ?? '')
+          waiting = null
+          said = []
+        }
+      }
+    } catch (e) {
+      console.error('감독 오류:', e)
+    }
+    if (inbox === mine) inbox = null
+    waiting?.('')
+    waiting = null
+  })()
+}
+
+/** 미리 열어 두어 첫 물음이 늦지 않게 한다. */
+export function warm() {
+  if (!inbox) open()
+}
+
+/** 감독에게 묻는다. 대답하지 못하면 빈 글을 준다. 한 번에 하나씩만 묻는다. */
+export function ask(content: Block[], limitSec: number): Promise<string> {
+  const run = async () => {
+    if (!inbox || asks >= MAX_ASKS) {
+      inbox?.close()
+      open()
+    }
+    asks++
+    const mine = inbox!
+    const answer = new Promise<string>((resolve) => (waiting = resolve))
+    mine.push({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content } })
+    let timer: NodeJS.Timeout | undefined
+    const late = new Promise<string>((resolve) => (timer = setTimeout(() => resolve('\0'), limitSec * 1000)))
+    const text = await Promise.race([answer, late])
+    clearTimeout(timer)
+    if (text !== '\0') return text
+    // 늦어진 감독은 버리고 다음에 새로 연다.
+    console.error(`감독이 ${limitSec}초 안에 답하지 못함`)
+    waiting = null
+    if (inbox === mine) inbox = null
+    mine.close()
+    return ''
+  }
+  const next = line.then(run, run)
+  line = next
+  return next
+}
+
+/** 지금 화면을 감독에게 보일 꼴로 가져온다. */
+export async function screen(): Promise<Block[]> {
+  const r = await callApp('look', {})
+  return [
+    ...(r.image ? [{ type: 'image' as const, source: { type: 'base64' as const, media_type: 'image/jpeg' as const, data: r.image } }] : []),
+    { type: 'text' as const, text: `[현재 화면]\n${r.text}` },
+  ]
+}

@@ -1,15 +1,21 @@
 import { query, type Query, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { IGNORE, SYSTEM_PROMPT } from './prompt.ts'
+import * as advisor from './advisor.ts'
 import { index } from './guides.ts'
 import * as history from './history.ts'
 import * as notes from './notes.ts'
-import { heard, makeMacServer, reflected, startTurn, whenForgotten, worthReflecting } from './tools.ts'
+import { makeMacServer, startTurn, whenForgotten } from './tools.ts'
 import * as todos from './todos.ts'
-import { webHooks } from './web.ts'
-import { finish, unfinished } from './work.ts'
-import { listen, send, settle, type Place, type Screen } from './wire.ts'
+import { webHooks, whenSearched } from './web.ts'
+import * as work from './work.ts'
+import { listen, send, settle, type Follow, type Place, type Screen } from './wire.ts'
 
 const MODEL = process.env.MOONWALK_MODEL || 'claude-opus-5-5'
+type Effort = 'low' | 'medium' | 'high'
+// 조작은 빠르게 한다. 깊이 생각할 일은 감독이 맡고, 감독이 되돌려 보낸 뒤에는 비서도 더 깊이 생각한다.
+const EFFORT = (process.env.MOONWALK_EFFORT || 'low') as Effort
+const EFFORT_AFTER_RETURN = (process.env.MOONWALK_EFFORT_RETURNED || 'medium') as Effort
+let deeper = false
 // 화면 이미지가 쌓이면 느려지고 사용량이 늘어, 이만큼 쌓이면 쉬는 틈에 새 세션으로 바꾼다.
 const MAX_IMAGES = Number(process.env.MOONWALK_MAX_IMAGES) || 40
 const MEMORY_TURNS = 15
@@ -91,20 +97,13 @@ let troubles = 0
 const KEEP_MARK = '[앱 알림] 계속하는 일의 다음 차례다.'
 const keepText = (t: todos.Todo, more: string) =>
   `${KEEP_MARK}${more}\n${todos.text([t])}\n한 차례는 조작 열 번 안팎으로 한다. 예상과 달랐던 것과 새로 알게 된 것을 learn 으로 적은 뒤, keep 으로 진행을 적고 마친다. 크게 달라진 것이 없으면 (무시) 만 답한다.`
-/** 헤맸거나 길었던 일은 답을 마친 뒤 한 번 되돌아보게 한다. 배우는 일을 Claude 의 기억에 맡기지 않는다. */
-const REFLECT_MARK = '[앱 알림] 방금 한 일을 되돌아본다.'
-const REFLECT = `${REFLECT_MARK} 화면은 조작하지 않는다. 예상과 달랐던 것, 실패한 까닭, 더 빨랐을 방법, 사용자가 고쳐 준 것 가운데 다음에 도움이 될 것만 learn 으로 그 프로그램의 노트에 적는다. 이미 적힌 것이나 누구나 아는 것은 적지 않는다. 답은 (무시) 만 한다.`
 function afterTurn(answer: string) {
   const left = todos.pending()
   if (!left.length) {
     nudges = 0
     const goal = todos.keeping()
     if (!goal) {
-      if (trouble) trouble = false
-      else if (worthReflecting() && !/\?\s*$/.test(answer)) {
-        reflected()
-        send({ t: 'continue', text: REFLECT, after: 1 })
-      }
+      trouble = false
       return
     }
     if (trouble) {
@@ -186,10 +185,10 @@ function open() {
     prompt: inbox,
     options: {
       model: MODEL,
-      effort: 'low',
+      effort: EFFORT,
       systemPrompt: SYSTEM_PROMPT,
       tools: ['WebSearch', 'WebFetch'],
-      hooks: { ...webHooks, Stop: [finish] },
+      hooks: { ...webHooks, Stop: [work.finish] },
       mcpServers: { mac: makeMacServer() },
       strictMcpConfig: true,
       allowedTools: ['mcp__mac', 'WebSearch', 'WebFetch'],
@@ -236,13 +235,18 @@ async function read(current: Query) {
           // 조작 직전에 새어 나온 영어 혼잣말일 수 있다. 뒤에 조작이 없을 때만 답으로 본다.
           const korean = text.match(/[가-힣]/g)?.length ?? 0
           const latin = text.match(/[a-z]/gi)?.length ?? 0
-          if (korean > latin && !unfinished()) say(text)
+          // 조작한 일의 답은 감독이 결과를 본 뒤에 내보낸다.
+          if (korean > latin && !work.acted()) say(text)
           else held = text
         }
       } else if (m.type === 'result') {
         unanswered = 0
         if (held) say(held)
         held = ''
+        if (deeper) {
+          deeper = false
+          current.applyFlagSettings({ effortLevel: EFFORT }).catch((e) => console.error('생각 깊이를 되돌리지 못함:', e))
+        }
         const answer = closeTurn()
         if (m.subtype === 'error_max_turns') send({ t: 'say', text: '너무 오래 걸려서 여기서 멈췄습니다.' })
         send({ t: 'idle' })
@@ -279,14 +283,9 @@ function renew() {
   old.close()
 }
 
-function onUser(text: string, screen: Screen, fromApp: boolean) {
+function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow) {
   send({ t: 'busy' })
-  if (!fromApp) heard(text)
   const during = unanswered > 0 && saids.length > 0
-  if (during && !fromApp) {
-    if (!todos.pending().some((t) => t.state === 'now')) todos.add(saids.join(' / '), 'now')
-    todos.add(text, 'new')
-  }
   unanswered++
   if (screen.image) images++
   const guides = index()
@@ -301,9 +300,13 @@ function onUser(text: string, screen: Screen, fromApp: boolean) {
   const todo = todos.text()
   const plan = todo ? `[할 일 목록]\n${todo}\n\n` : ''
   const label = fromApp ? '앱이 보낸 소식' : during ? '하던 일 도중에 들어온 사용자의 말' : '사용자의 말'
-  const body = `${carryOver}${done}${known}${lessons}${plan}[지금] ${new Date().toLocaleString('sv-SE')}\n\n[${label}]\n${text}\n\n[현재 화면]\n${screen.text}`
+  // 말이 끊겨 들어왔는지는 사실만 알려 주고 비서가 정한다.
+  const gap = !fromApp && follow ? `\n(바로 앞에 들은 말: "${follow.before}". 그 말이 끝나고 ${follow.after.toFixed(1)}초 뒤에 이 말이 시작됐다.)` : ''
+  const body = `${carryOver}${done}${known}${lessons}${plan}[지금] ${new Date().toLocaleString('sv-SE')}\n\n[${label}]\n${text}${gap}\n\n[현재 화면]\n${screen.text}`
   carryOver = ''
-  if (!text.startsWith(KEEP_MARK) && !text.startsWith(REFLECT_MARK)) saids.push(fromApp ? text.split('\n')[0]!.slice(0, 120) : text)
+  const repeat = text.startsWith(KEEP_MARK)
+  if (!repeat) saids.push(fromApp ? text.split('\n')[0]!.slice(0, 120) : text)
+  work.begin(repeat ? `(앱이 시킨 다음 차례) 계속하는 일: ${todos.keeping()?.what ?? ''}` : saids.join(' / '), app, repeat)
   inbox.push({
     type: 'user',
     parent_tool_use_id: null,
@@ -328,10 +331,17 @@ whenForgotten((gone) => {
 })
 loadRecent()
 carryOver = pastText()
+whenSearched((q) => work.record(`검색: ${q}`))
+work.whenReturned(() => {
+  if (deeper || EFFORT_AFTER_RETURN === EFFORT) return
+  deeper = true
+  session.applyFlagSettings({ effortLevel: EFFORT_AFTER_RETURN }).catch((e) => console.error('생각 깊이를 올리지 못함:', e))
+})
 open()
+advisor.warm()
 listen((m) => {
   switch (m.t) {
-    case 'user': return onUser(m.text, m.screen, m.fromApp === true)
+    case 'user': return onUser(m.text, m.screen, m.fromApp === true, m.follow)
     case 'watched': return todos.watched(m.id, m.ok ? 'done' : 'failed')
     case 'result': return settle(m)
     case 'note': return onNote(m.said, m.place)

@@ -50,15 +50,6 @@ export function set(id: number, patch: Partial<Pick<Todo, 'what' | 'state' | 'no
   return t
 }
 
-/**
- * 계속하는 일을 끝내도 되는 말인지. "이 모드는 여기까지만 하고 다른 거 해"는 하는 방법을 바꾸라는 말이지 그만두라는 말이 아니다.
- */
-export function endsKeeping(said: string): boolean {
-  const s = said.replace(/\s+/g, '')
-  if (/(다른|다음|말고|바꿔|바꾸|대신|이번만|이번판|이모드|이것만|이거만|까지만)/.test(s)) return false
-  return /(그만|멈춰|멈추|중지|중단|정지|종료|끝내|꺼줘|꺼|스톱|하지마|안해도)/.test(s)
-}
-
 export const pending = () => items.filter(open)
 export const keeping = () => items.find((t) => t.state === 'keep')
 

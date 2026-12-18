@@ -71,6 +71,16 @@ export function learn(app: string, add: { kind: Kind; text: string }[], remove: 
   return `'${next.app}' 노트를 고쳤다.\n${numbered(next)}`
 }
 
+/** 감독에게 보일 이 프로그램의 노트. */
+export function read(app: string): string {
+  try {
+    const n = load().find((o) => key(o.app) === key(app))
+    return n ? numbered(n) : ''
+  } catch {
+    return ''
+  }
+}
+
 /** 이 대화에서 이미 보여 준 노트와 그 내용. */
 const shown = new Map<string, string>()
 export const forgetShown = () => shown.clear()
@@ -93,7 +103,7 @@ export function forPlace(p: Pick<Place, 'app' | 'window' | 'document'>): string 
   // 처음 보는 프로그램이면 한 번만 알려 준다.
   const isNew = name && !web.length && !notes.some((n) => key(n.app) === name) && !shown.has(name)
   if (isNew) shown.set(name, '')
-  const hint = isNew ? `['${p.app}' 노트가 아직 없다. 간단한 일이 아니면 plan 부터 한다]` : ''
+  const hint = isNew ? `['${p.app}' 노트가 아직 없다. 여기서 배운 것이 없는 프로그램이다]` : ''
   return [hint, ...notes.flatMap((n) => {
     const k = key(n.app)
     if (k !== key(p.app) && !(k.length >= 3 && web.some((w) => w.includes(k)))) return []

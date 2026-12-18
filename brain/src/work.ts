@@ -1,98 +1,116 @@
 import type { HookCallbackMatcher } from '@anthropic-ai/claude-agent-sdk'
+import * as advisor from './advisor.ts'
+import * as notes from './notes.ts'
+import * as todos from './todos.ts'
+import { send } from './wire.ts'
 
 /**
- * 간단하지 않은 일은 완성 기준을 먼저 정하고, 기준에 맞을 때까지 고친다.
- * 지침만으로는 잊을 수 있어, 점검하지 않고 끝내려 하면 앱이 되돌려 보낸다.
+ * 한 번의 일에서 있었던 사실을 모아 두었다가, 비서가 끝내려 할 때 감독에게 보여 판정을 받는다.
+ * 여기서는 아무것도 판단하지 않는다. 사실을 모으고, 감독의 말을 전할 뿐이다.
  */
-const MAX_ROUNDS = 8
-/** 포기하기 전에 적어도 이만큼은 방법을 바꿔 가며 해 본다. */
-const MIN_ROUNDS = 4
-let goal = ''
-let criteria: string[] = []
-let rounds = 0
+/** 감독이 되돌려 보낼 수 있는 횟수. 끝없이 되풀이해 사용량을 쓰지 않게 하는 한도다. */
+const MAX_RETURNS = Number(process.env.MOONWALK_MAX_RETURNS) || 6
+/** 계속하는 일은 차례마다 묻지 않고 이만큼에 한 번 살핀다. */
+const KEEP_EVERY = 5
+
+let said = ''
+let app = ''
+let log: string[] = []
 let acts = 0
-let unchecked = 0
-let blocked = 0
-let passed = false
-let searched = false
-export const didSearch = () => void (searched = true)
-/** 통과시켜 놓고 답에서 흠을 털어놓는 말. */
-const ADMITS = /(조금|약간|살짝|일부|미세).{0,24}(남아|남았|보입|보여|어긋|덮|비어|틈|가늘|삐져)/
+let unjudged = 0
+let returns = 0
+let keepRounds = 0
+let repeating = false
+let onReturn: () => void = () => {}
+
+/** 감독이 되돌려 보냈을 때 부를 일. */
+export const whenReturned = (f: () => void) => void (onReturn = f)
+
+/** 새 말이 들어왔다. repeating 은 앱이 시킨 계속하는 일의 다음 차례. */
+export function begin(text: string, front: string, isRepeat: boolean) {
+  said = text
+  if (front) app = front
+  repeating = isRepeat
+  if (isRepeat) keepRounds++
+}
 
 export function reset() {
-  goal = ''
-  criteria = []
-  rounds = acts = unchecked = blocked = 0
-  passed = searched = false
+  log = []
+  acts = unjudged = returns = 0
 }
 
-/** 조작하기 전에 빠뜨린 순서가 있으면 그 까닭을 돌려준다. */
-export function missingStep(saves: boolean): string {
-  if (goal && saves && !passed) return '저장은 결과를 굳힌다. 먼저 look 으로 확대해서 보고 review 를 통과한 뒤에 저장만 따로 한다. 저장이 남았다는 것은 흠으로 치지 않는다.'
-  if (!goal && acts >= 2) return '간단한 일이 아니다. 더 조작하기 전에 plan 으로 완성 기준과 방법을 정한다. 이미 한 부분은 그대로 두고 이어서 한다.'
-  if (rounds >= 2 && !searched) return '두 번 고쳤는데도 맞지 않는다. 더 조작하기 전에 WebSearch 로 이 일을 제대로 하는 방법을 찾는다. 필요하면 plan 을 다시 세운다.'
-  return ''
+export const setFront = (name: string) => void (name && (app = name))
+export const front = () => app
+
+/** 있었던 일을 적는다. 감독이 무엇을 했는지 알 수 있게 한다. */
+export function record(line: string) {
+  log.push(line.replace(/\s+/g, ' ').slice(0, 300))
+  if (log.length > 60) log.splice(0, log.length - 60)
 }
 
-export function didAct(saves: boolean) {
+export function didAct() {
   acts++
-  // 통과한 결과를 저장하는 것은 다시 점검할 일이 아니다.
-  if (saves && passed) return
-  unchecked++
-  passed = false
+  unjudged++
 }
 
-const listed = () => criteria.map((c, i) => `${i + 1}. ${c}`).join('\n')
+/** 이번 일에서 화면을 조작했는지. 조작했으면 감독이 본 뒤에 답을 내보낸다. */
+export const acted = () => acts > 0
 
-export function plan(what: string, want: string[], research: boolean): string {
-  goal = what
-  criteria = want
-  return research
-    ? '적었다. 조작하기 전에 WebSearch 로 방법을 찾는다. 찾은 뒤 방법이 달라지면 plan 을 다시 적는다.'
-    : '적었다. 고른 방법으로 하고, 끝나면 결과를 확대해서 본 뒤 review 로 기준과 견준다.'
+function facts(answer?: string): string {
+  const list = todos.text()
+  const keeping = todos.keeping()
+  const note = notes.read(app)
+  return [
+    `사용자의 말: ${said || '(없음)'}`,
+    list && `할 일 목록:\n${list}`,
+    keeping && `계속하는 일은 차례로 나누어 한다. 비서가 이번 차례를 마치면 앱이 ${keeping.wait ?? 3}초 뒤에 다음 차례를 저절로 시킨다. 차례를 마치는 것은 그만두는 것이 아니다.`,
+    `앞에 있는 프로그램: ${app || '모름'}`,
+    note && `이 프로그램의 노트:\n${note}`,
+    `비서가 이번에 한 일:\n${log.length ? log.map((l, i) => `${i + 1}. ${l}`).join('\n') : '아직 없음'}`,
+    answer !== undefined && `비서가 하려는 답: ${answer || '(말없이 끝내려 함)'}`,
+  ].filter(Boolean).join('\n\n')
 }
 
-/** 세운 기준이 있는데 아직 다 맞추지 못했다. 이때 나온 말은 답이 아니다. */
-export const unfinished = () => goal !== '' && unchecked > 0
-
-export function review(checks: { met: boolean; seen: string }[], flaws: string[], next: string): string {
-  if (criteria.length && checks.length !== criteria.length) throw new Error(`기준 ${criteria.length}개를 순서대로 모두 확인한다.\n${listed()}`)
-  const missing = checks.flatMap((c, i) => (c.met ? [] : [`${criteria[i] ?? ''} (지금: ${c.seen})`]))
-  missing.push(...flaws)
-  if (missing.length && !next) throw new Error('맞지 않는 기준이나 흠이 있다. next 에 원인과 다음에 해 볼 방법을 적는다.')
-  unchecked = 0
-  passed = !missing.length
-  if (!missing.length) return '모두 맞는다. 결과를 짧게 말하고 마친다.'
-  if (++rounds >= MAX_ROUNDS) return `${MAX_ROUNDS}번 고쳤다. 여기서 멈추고 된 것과 안 된 것을 사실대로 말한다.`
-  return `아직 끝나지 않았다(${rounds}번째). 맞지 않는 것: ${missing.join(' / ')}. 답을 말하지 말고 계속 고친다.${rounds >= 2 ? ' 지금 방법으로는 잘 되지 않는다. 같은 방법을 조금씩 바꾸지 말고, WebSearch 로 조사하거나 이 프로그램의 다른 도구를 찾아 방법 자체를 바꾼다.' : ''}`
+/** 비서가 도움을 청했다. 감독이 화면을 보고 뜻을 헤아려 방법을 알려 준다. */
+export async function consult(question: string): Promise<string> {
+  send({ t: 'step', text: '깊이 생각하는 중' })
+  const text = await advisor.ask([...(await advisor.screen()), { type: 'text', text: `[상담]\n${facts()}\n\n비서의 물음: ${question}` }], 240)
+  record(`감독에게 물음: ${question} → ${text ? '답을 받음' : '답이 없음'}`)
+  return text ? `${text}\n\n(감독이 화면을 다시 보았다. 요소 번호가 바뀌었을 수 있으니 조작하기 전에 look 으로 다시 본다.)` : '감독이 답하지 못했다. 스스로 판단해서 한다.'
 }
 
-/** 점검 없이 끝내려 할 때만 되돌려 보낸다. 물어보는 중이거나 간단한 일이면 그대로 둔다. */
+/** 예, 아니오로 답할 수 있는 뜻풀이를 감독에게 묻는다. 답을 받지 못하면 undefined. */
+export async function yesNo(question: string): Promise<boolean | undefined> {
+  const text = await advisor.ask([{ type: 'text', text: `[뜻풀이]\n${facts()}\n\n${question}\n첫 줄에 예 또는 아니오만 쓰고, 다음 줄에 까닭을 한 문장으로 쓴다.` }], 60)
+  if (/^\s*예/.test(text)) return true
+  if (/^\s*아니/.test(text)) return false
+  return undefined
+}
+
+/** 끝내려 할 때 감독의 판정을 받는다. 판정할 것이 없거나 한도를 넘겼으면 그대로 끝낸다. */
 export const finish: HookCallbackMatcher = {
   hooks: [
     async (input) => {
-      if (input.hook_event_name !== 'Stop' || blocked >= 6) return {}
-      const said = input.last_assistant_message ?? ''
-      if (goal && passed && rounds < MAX_ROUNDS && ADMITS.test(said)) {
-        blocked++
-        passed = false
-        console.error('흠을 남기고 끝내려 해서 되돌려 보냄')
-        return { decision: 'block' as const, reason: '통과시켰지만 방금 답에 흠이 남아 있다고 했다. 그 흠을 고친 뒤 다시 점검한다. 프로그램의 한계라 고칠 수 없으면 무엇을 시도했는지 review 의 flaws 와 next 에 적고 다른 방법을 쓴다.' }
+      if (input.hook_event_name !== 'Stop' || !unjudged || returns >= MAX_RETURNS) return {}
+      if (repeating && keepRounds % KEEP_EVERY) {
+        unjudged = 0
+        return {}
       }
-      if (goal && rounds > 0 && !passed && (!searched || rounds < MIN_ROUNDS)) {
-        blocked++
-        console.error(`${rounds}번 고치고 포기하려 해서 되돌려 보냄`)
-        return { decision: 'block' as const, reason: `${searched ? '' : '아직 조사해 보지 않았다. WebSearch 로 방법을 찾는다. '}포기하기 전에 이제까지와 원리가 다른 방법으로 plan 을 다시 세워 해 본다. 이 프로그램의 다른 도구, 여러 조각으로 나누어 하기, 이 맥에 있는 다른 프로그램을 차례로 생각한다. 잘못된 부분은 실행 취소로 되돌리고 시작한다.` }
+      unjudged = 0
+      send({ t: 'step', text: '결과를 살펴보는 중' })
+      let verdict = ''
+      try {
+        verdict = await advisor.ask([...(await advisor.screen()), { type: 'text', text: `[판정]\n${facts(input.last_assistant_message ?? '')}` }], 150)
+      } catch (e) {
+        console.error('판정을 받지 못함:', e)
       }
-      if (/[?？]\s*$/.test(said) || !unchecked || (!goal && acts < 4)) return {}
-      blocked++
-      console.error('점검 없이 끝내려 해서 되돌려 보냄')
-      return {
-        decision: 'block' as const,
-        reason: goal
-          ? `아직 결과를 기준과 견주지 않았다. 목적: ${goal}\n${listed()}\nlook 으로 결과를 확대해서 보고 review 를 부른다.`
-          : '여러 번 조작했는데 결과를 점검하지 않았다. look 으로 결과를 보고, 사용자가 바란 것과 견주어 review 를 부른다.',
-      }
+      console.error(`감독의 판정: ${verdict.slice(0, 400) || '(없음)'}`)
+      if (!/^\s*되돌림/.test(verdict)) return {}
+      returns++
+      onReturn()
+      const reason = verdict.replace(/^\s*되돌림\s*/, '').trim()
+      record(`감독이 되돌려 보냄: ${reason}`)
+      return { decision: 'block' as const, reason: `[감독의 판정] 아직 끝나지 않았다. ${reason}\n\n감독이 화면을 다시 보았으니 look 으로 화면을 새로 본 뒤 이어서 한다. 방금 하려던 답은 사용자에게 전해지지 않았다.` }
     },
   ],
 }

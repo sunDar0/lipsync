@@ -99,8 +99,10 @@ final class Brain {
         p?.terminate()
     }
 
-    func user(_ text: String, screen: [String: Any], fromApp: Bool) {
-        send(["t": "user", "text": text, "screen": screen, "fromApp": fromApp])
+    func user(_ text: String, screen: [String: Any], fromApp: Bool, before: String? = nil, rest: TimeInterval? = nil) {
+        var m: [String: Any] = ["t": "user", "text": text, "screen": screen, "fromApp": fromApp]
+        if let before, let rest { m["follow"] = ["before": before, "after": rest] }
+        send(m)
     }
     func watched(_ id: Int, ok: Bool) { send(["t": "watched", "id": id, "ok": ok]) }
     /// 앱이 직접 처리한 일을 알려 기억하게 한다.

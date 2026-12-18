@@ -1,12 +1,14 @@
 import type { HookCallbackMatcher, Options } from '@anthropic-ai/claude-agent-sdk'
 import { send } from './wire.ts'
-import { didSearch } from './work.ts'
 
 /**
  * 화면이나 웹페이지에 숨은 지시가 개인 정보를 주소에 실어 내보내지 못하게,
  * 검색 결과에 나온 사이트만 읽게 한다.
  */
 const hosts = new Set<string>()
+let onSearch: (query: string) => void = () => {}
+/** 검색했을 때 부를 일. */
+export const whenSearched = (f: typeof onSearch) => void (onSearch = f)
 
 export function allowed(raw: string): boolean {
   let url: URL
@@ -53,7 +55,7 @@ const after: HookCallbackMatcher = {
     async (input) => {
       if (input.hook_event_name === 'PostToolUse') {
         learnHosts(input.tool_response)
-        didSearch()
+        onSearch((input.tool_input as { query?: string }).query ?? '')
       }
       return {}
     },
