@@ -10,9 +10,9 @@ import { callApp, send } from './wire.ts'
  * 코드가 낱말이나 횟수로 가르던 판단을 모두 여기로 옮겼다.
  */
 const MODEL = process.env.MOONWALK_ADVISOR_MODEL || process.env.MOONWALK_MODEL || 'claude-opus-5-5'
-const EFFORT = (process.env.MOONWALK_ADVISOR_EFFORT || 'high') as 'low' | 'medium' | 'high'
+const EFFORT = (process.env.MOONWALK_ADVISOR_EFFORT || 'medium') as 'low' | 'medium' | 'high'
 /** 화면 그림이 쌓이면 느려지므로 이만큼 물으면 새 대화로 바꾼다. */
-const MAX_ASKS = 12
+const MAX_ASKS = Number(process.env.MOONWALK_ADVISOR_MAX_ASKS) || 12
 
 type Block = { type: 'text'; text: string } | { type: 'image'; source: { type: 'base64'; media_type: 'image/jpeg'; data: string } }
 
@@ -93,9 +93,9 @@ const makeEyes = () => createSdkMcpServer({
   ],
 })
 
-let inbox: Inbox | null = null
-let asks = 0
-let waiting: ((text: string) => void) | null = null
+/** 감독과의 대화 하나. 답을 기다리는 자리를 대화마다 따로 두어, 닫히는 옛 대화가 새 대화의 물음을 건드리지 못하게 한다. */
+interface Talk { inbox: Inbox; asks: number; waiting: ((text: string) => void) | null }
+let talk: Talk | null = null
 let line: Promise<unknown> = Promise.resolve()
 
 function childEnv(): Record<string, string | undefined> {
@@ -107,12 +107,11 @@ function childEnv(): Record<string, string | undefined> {
   return env
 }
 
-function open() {
-  const mine = new Inbox()
-  inbox = mine
-  asks = 0
+function open(): Talk {
+  const mine: Talk = { inbox: new Inbox(), asks: 0, waiting: null }
+  talk = mine
   const session = query({
-    prompt: mine,
+    prompt: mine.inbox,
     options: {
       model: MODEL,
       effort: EFFORT,
@@ -135,39 +134,42 @@ function open() {
     try {
       for await (const m of session) {
         if (m.type === 'assistant') {
-          for (const b of m.message.content) if (b.type === 'text' && b.text.trim()) said.push(b.text.trim())
+          if (m.error) console.error(`감독 오류: ${m.error}`)
+          else for (const b of m.message.content) if (b.type === 'text' && b.text.trim()) said.push(b.text.trim())
         } else if (m.type === 'result') {
           // 조사하는 동안 흘린 말이 아니라 마지막에 한 말이 답이다.
-          waiting?.(said.at(-1) ?? '')
-          waiting = null
+          mine.waiting?.(said.at(-1) ?? '')
+          mine.waiting = null
           said = []
         }
       }
     } catch (e) {
       console.error('감독 오류:', e)
     }
-    if (inbox === mine) inbox = null
-    waiting?.('')
-    waiting = null
+    if (talk === mine) talk = null
+    mine.waiting?.('')
+    mine.waiting = null
   })()
+  return mine
 }
 
 /** 미리 열어 두어 첫 물음이 늦지 않게 한다. */
 export function warm() {
-  if (!inbox) open()
+  if (!talk) open()
 }
 
 /** 감독에게 묻는다. 대답하지 못하면 빈 글을 준다. 한 번에 하나씩만 묻는다. */
 export function ask(content: Block[], limitSec: number): Promise<string> {
   const run = async () => {
-    if (!inbox || asks >= MAX_ASKS) {
-      inbox?.close()
-      open()
+    let mine = talk
+    if (!mine || mine.asks >= MAX_ASKS) {
+      mine?.inbox.close()
+      mine = open()
     }
-    asks++
-    const mine = inbox!
-    const answer = new Promise<string>((resolve) => (waiting = resolve))
-    mine.push({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content } })
+    mine.asks++
+    const here = mine
+    const answer = new Promise<string>((resolve) => (here.waiting = resolve))
+    here.inbox.push({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content } })
     let timer: NodeJS.Timeout | undefined
     const late = new Promise<string>((resolve) => (timer = setTimeout(() => resolve('\0'), limitSec * 1000)))
     const text = await Promise.race([answer, late])
@@ -175,9 +177,9 @@ export function ask(content: Block[], limitSec: number): Promise<string> {
     if (text !== '\0') return text
     // 늦어진 감독은 버리고 다음에 새로 연다.
     console.error(`감독이 ${limitSec}초 안에 답하지 못함`)
-    waiting = null
-    if (inbox === mine) inbox = null
-    mine.close()
+    here.waiting = null
+    if (talk === here) talk = null
+    here.inbox.close()
     return ''
   }
   const next = line.then(run, run)

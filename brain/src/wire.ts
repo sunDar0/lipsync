@@ -1,6 +1,6 @@
 import { createInterface } from 'node:readline'
 
-export type AppTool = 'act' | 'look' | 'menus' | 'watch' | 'unwatch'
+export type AppTool = 'act' | 'look' | 'menus' | 'watch' | 'unwatch' | 'speak'
 
 export interface Screen { image?: string; text: string }
 
@@ -11,7 +11,8 @@ export interface Place { app: string; window: string; document: string }
 export interface Follow { before: string; after: number }
 
 export type FromApp =
-  | { t: 'user'; text: string; screen: Screen; fromApp?: boolean; follow?: Follow }
+  | { t: 'user'; text: string; screen: Screen; fromApp?: boolean; follow?: Follow; halted?: boolean }
+  | { t: 'judge'; text: string; what: string }
   | { t: 'result'; id: number; text: string; image?: string; error?: boolean; place?: Place }
   | { t: 'forget' }
   | { t: 'watched'; id: number; ok: boolean }
@@ -22,6 +23,8 @@ export type ToApp =
   | { t: 'ready' }
   | { t: 'busy' }
   | { t: 'idle' }
+  | { t: 'halted' }
+  | { t: 'judged'; ok: boolean | null; text: string }
   | { t: 'todos'; items: { what: string; state: string; note: string }[] }
   | { t: 'continue'; text: string; after?: number }
   | { t: 'say'; text: string }

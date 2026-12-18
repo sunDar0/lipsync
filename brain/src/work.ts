@@ -22,6 +22,13 @@ let returns = 0
 let keepRounds = 0
 let repeating = false
 let onReturn: () => void = () => {}
+let unseen = false
+/** 감독이 결과를 보지 못한 채 끝났는지. 한 번 묻고 나면 지운다. */
+export function wentUnseen(): boolean {
+  const was = unseen
+  unseen = false
+  return was
+}
 
 /** 감독이 되돌려 보냈을 때 부를 일. */
 export const whenReturned = (f: () => void) => void (onReturn = f)
@@ -81,10 +88,23 @@ export async function consult(question: string): Promise<string> {
 
 /** 예, 아니오로 답할 수 있는 뜻풀이를 감독에게 묻는다. 답을 받지 못하면 undefined. */
 export async function yesNo(question: string): Promise<boolean | undefined> {
-  const text = await advisor.ask([{ type: 'text', text: `[뜻풀이]\n${facts()}\n\n${question}\n첫 줄에 예 또는 아니오만 쓰고, 다음 줄에 까닭을 한 문장으로 쓴다.` }], 60)
-  if (/^\s*예/.test(text)) return true
-  if (/^\s*아니/.test(text)) return false
+  // 답을 받지 못했으면 한 번 더 묻는다.
+  for (let tries = 0; tries < 2; tries++) {
+    const text = await advisor.ask([{ type: 'text', text: `[뜻풀이]\n${facts()}\n\n${question}\n첫 줄에 예 또는 아니오만 쓰고, 다음 줄에 까닭을 한 문장으로 쓴다.` }], 60)
+    if (/^\s*예/.test(text)) return true
+    if (/^\s*아니/.test(text)) return false
+    console.error(`감독이 뜻풀이에 답하지 못함(${tries + 1}번째): ${text.slice(0, 80) || '(없음)'}`)
+  }
   return undefined
+}
+
+/** 승인을 기다리는 중에 들린 말이 승인인지 감독이 정한다. 분명하지 않으면 null. */
+export async function approval(what: string, heard: string): Promise<boolean | null> {
+  const text = await advisor.ask([{ type: 'text', text: `[승인]\n앱이 사용자에게 이 동작을 해도 되는지 물었다: ${what}\n그 뒤 마이크로 들린 말: ${heard}\n\n${facts()}` }], 30)
+  console.error(`감독의 승인 판단: ${text.slice(0, 200) || '(없음)'}`)
+  if (/^\s*승인/.test(text)) return true
+  if (/^\s*거절/.test(text)) return false
+  return null
 }
 
 /** 끝내려 할 때 감독의 판정을 받는다. 판정할 것이 없거나 한도를 넘겼으면 그대로 끝낸다. */
@@ -105,6 +125,8 @@ export const finish: HookCallbackMatcher = {
         console.error('판정을 받지 못함:', e)
       }
       console.error(`감독의 판정: ${verdict.slice(0, 400) || '(없음)'}`)
+      // 판정을 받지 못했으면 그대로 끝내되, 확인하지 못했다는 사실을 답에 붙인다.
+      if (!verdict.trim()) unseen = true
       if (!/^\s*되돌림/.test(verdict)) return {}
       returns++
       onReturn()

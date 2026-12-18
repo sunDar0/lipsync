@@ -4,7 +4,8 @@ import Foundation
 @MainActor
 final class Brain {
     enum Event {
-        case ready, busy, idle, exited
+        case ready, busy, idle, exited, halted
+        case judged(Bool?, String)
         case say(String)
         case todos([(what: String, state: String, note: String)])
         case proceed(String, after: Double)
@@ -99,9 +100,10 @@ final class Brain {
         p?.terminate()
     }
 
-    func user(_ text: String, screen: [String: Any], fromApp: Bool, before: String? = nil, rest: TimeInterval? = nil) {
+    func user(_ text: String, screen: [String: Any], fromApp: Bool, before: String? = nil, rest: TimeInterval? = nil, halted: Bool = false) {
         var m: [String: Any] = ["t": "user", "text": text, "screen": screen, "fromApp": fromApp]
         if let before, let rest { m["follow"] = ["before": before, "after": rest] }
+        if halted { m["halted"] = true }
         send(m)
     }
     func watched(_ id: Int, ok: Bool) { send(["t": "watched", "id": id, "ok": ok]) }
@@ -111,6 +113,8 @@ final class Brain {
         m["place"] = place
         send(m)
     }
+    /// 승인을 기다리는 중에 들린 말이 승인인지 감독에게 묻는다.
+    func judge(_ text: String, what: String) { send(["t": "judge", "text": text, "what": what]) }
     func forget() { send(["t": "forget"]) }
     func interrupt() { send(["t": "interrupt"]) }
     func result(id: Int, text: String, image: String?, error: Bool, place: [String: String]? = nil) {
@@ -133,6 +137,8 @@ final class Brain {
         case "ready": onEvent(.ready)
         case "busy": onEvent(.busy)
         case "idle": onEvent(.idle)
+        case "halted": onEvent(.halted)
+        case "judged": onEvent(.judged(m["ok"] as? Bool, m["text"] as? String ?? ""))
         case "say": onEvent(.say(m["text"] as? String ?? ""))
         case "todos":
             onEvent(.todos((m["items"] as? [[String: Any]] ?? []).map { ($0["what"] as? String ?? "", $0["state"] as? String ?? "", $0["note"] as? String ?? "") }))

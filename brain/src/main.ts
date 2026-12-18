@@ -241,12 +241,23 @@ async function read(current: Query) {
         }
       } else if (m.type === 'result') {
         unanswered = 0
-        if (held) say(held)
-        held = ''
         if (deeper) {
           deeper = false
           current.applyFlagSettings({ effortLevel: EFFORT }).catch((e) => console.error('생각 깊이를 되돌리지 못함:', e))
         }
+        if (halting) {
+          // 멈춘 차례의 답은 버린다. 한 일과 들은 말은 그대로 두고, 멈추게 한 말을 이어서 넘긴다.
+          held = ''
+          halting = false
+          send({ t: 'halted' })
+          const queued = afterHalt
+          afterHalt = []
+          for (const run of queued) run()
+          continue
+        }
+        const unseen = work.wentUnseen()
+        if (held) say(unseen ? `${held} 다만 결과를 따로 확인하지는 못했습니다.` : held)
+        held = ''
         const answer = closeTurn()
         if (m.subtype === 'error_max_turns') send({ t: 'say', text: '너무 오래 걸려서 여기서 멈췄습니다.' })
         send({ t: 'idle' })
@@ -283,7 +294,19 @@ function renew() {
   old.close()
 }
 
-function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow) {
+/** 사용자가 말로 멈췄을 때, 하던 차례가 실제로 끝난 뒤에 그 말을 넘긴다. */
+let halting = false
+let afterHalt: (() => void)[] = []
+
+function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow, halted = false) {
+  if (halted && unanswered > 0 && !halting) {
+    halting = true
+    session.interrupt().catch((e) => console.error('중단 실패:', e))
+  }
+  if (halting) {
+    afterHalt.push(() => onUser(text, screen, fromApp, follow, halted))
+    return
+  }
   send({ t: 'busy' })
   const during = unanswered > 0 && saids.length > 0
   unanswered++
@@ -299,7 +322,7 @@ function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow)
   asides = []
   const todo = todos.text()
   const plan = todo ? `[할 일 목록]\n${todo}\n\n` : ''
-  const label = fromApp ? '앱이 보낸 소식' : during ? '하던 일 도중에 들어온 사용자의 말' : '사용자의 말'
+  const label = fromApp ? '앱이 보낸 소식' : halted ? '사용자가 말해서 앱이 조작을 멈췄다' : during ? '하던 일 도중에 들어온 사용자의 말' : '사용자의 말'
   // 말이 끊겨 들어왔는지는 사실만 알려 주고 비서가 정한다.
   const gap = !fromApp && follow ? `\n(바로 앞에 들은 말: "${follow.before}". 그 말이 끝나고 ${follow.after.toFixed(1)}초 뒤에 이 말이 시작됐다.)` : ''
   const body = `${carryOver}${done}${known}${lessons}${plan}[지금] ${new Date().toLocaleString('sv-SE')}\n\n[${label}]\n${text}${gap}\n\n[현재 화면]\n${screen.text}`
@@ -341,7 +364,10 @@ open()
 advisor.warm()
 listen((m) => {
   switch (m.t) {
-    case 'user': return onUser(m.text, m.screen, m.fromApp === true, m.follow)
+    case 'user': return onUser(m.text, m.screen, m.fromApp === true, m.follow, m.halted === true)
+    case 'judge':
+      void work.approval(m.what, m.text).then((ok) => send({ t: 'judged', ok, text: m.text }), () => send({ t: 'judged', ok: null, text: m.text }))
+      return
     case 'watched': return todos.watched(m.id, m.ok ? 'done' : 'failed')
     case 'result': return settle(m)
     case 'note': return onNote(m.said, m.place)

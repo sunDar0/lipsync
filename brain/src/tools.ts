@@ -151,6 +151,12 @@ export const makeMacServer = () => createSdkMcpServer({
       },
     ),
     tool(
+      'speak',
+      '답을 소리로도 읽을지 정한다. 사용자가 소리 내서 읽어 달라거나 읽지 말라고 했을 때 쓴다.',
+      { on: z.boolean().describe('소리로 읽으면 true, 글로만 보이면 false') },
+      (args) => forward('speak', args),
+    ),
+    tool(
       'keep',
       '사용자가 멈추라고 할 때까지 되풀이할 일을 시작하거나, 한 차례를 마치며 진행 상황을 적는다. 답을 마치면 앱이 wait_sec 뒤에 다음 차례를 시킨다. "계속해", "멈출 때까지"라고 시킨 일에만 쓴다.',
       {
@@ -194,6 +200,7 @@ export const makeMacServer = () => createSdkMcpServer({
         const ends = goal && items.some((i) => i.id === goal.id && i.state !== 'failed')
         const stop = ends ? await work.yesNo(`비서가 계속하는 일 "${goal.what}" 전체를 끝내려 한다. 사용자의 말은 이 일 전체를 그만두라는 뜻인가? 하는 방법이나 순서, 대상을 바꾸라는 뜻이면 아니오다.`) : true
         return local(() => {
+          // 감독이 두 번 물어도 답하지 못했으면 끝내게 둔다. 사용자가 정말 그만두라고 했는데 계속하는 쪽이 더 위험하다.
           if (stop === false) throw new Error('감독이 보기에 사용자의 말은 전체를 그만두라는 뜻이 아니다. 계속하는 일은 그대로 두고, 바뀐 지시는 keep 의 order 에 적어 그 말대로 계속한다.')
           for (const { id, what, state, note } of items) {
             if (id !== undefined) todos.set(id, { state, ...(what && { what }), ...(note !== undefined && { note }) })
