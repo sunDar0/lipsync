@@ -11,7 +11,7 @@ import { send } from './wire.ts'
 /** 감독이 되돌려 보낼 수 있는 횟수. 끝없이 되풀이해 사용량을 쓰지 않게 하는 한도다. */
 const MAX_RETURNS = Number(process.env.MOONWALK_MAX_RETURNS) || 6
 /** 계속하는 일은 차례마다 묻지 않고 이만큼에 한 번 살핀다. */
-const KEEP_EVERY = 5
+const KEEP_EVERY = Number(process.env.MOONWALK_KEEP_EVERY) || 1
 
 let said = ''
 let app = ''
@@ -84,6 +84,7 @@ function facts(answer?: string): string {
   const keeping = todos.keeping()
   const note = notes.read(app)
   return [
+    `지금: ${new Date().toLocaleString('sv-SE')}`,
     `사용자의 말: ${said || '(없음)'}`,
     list && `할 일 목록:\n${list}`,
     keeping && `계속하는 일은 차례로 나누어 한다. 비서가 이번 차례를 마치면 앱이 ${keeping.wait ?? 3}초 뒤에 다음 차례를 저절로 시킨다. 차례를 마치는 것은 그만두는 것이 아니다.`,
@@ -102,6 +103,13 @@ export async function consult(question: string, tried: { how: string; short: str
   const text = await advisor.ask([...(await advisor.screen()), { type: 'text', text: `[상담]\n${facts()}\n\n비서의 물음: ${question}${stuck}` }], 240)
   record(`감독에게 물음: ${question} → ${text ? '답을 받음' : '답이 없음'}`)
   return text ? `${text}\n\n(감독이 화면을 다시 보았다. 요소 번호가 바뀌었을 수 있으니 조작하기 전에 look 으로 다시 본다.)` : '감독이 답하지 못했다. 스스로 판단해서 한다.'
+}
+
+/** 비서가 조작 한도에 닿아 답을 내지 못하고 끊겼다. 감독이 화면과 한 일을 보고 사용자에게 할 말을 정리한다. */
+export async function wrapUp(): Promise<string> {
+  send({ t: 'step', text: '어디까지 했는지 정리하는 중' })
+  const text = await advisor.ask([...(await advisor.screen()), { type: 'text', text: `[마무리]\n${facts()}` }], 90)
+  return (/^답:\s*([\s\S]+)$/m.exec(text)?.[1] ?? text).trim()
 }
 
 /** 계속하는 일을 시작할 때, 이 일을 잘한다는 것이 무엇인지 감독이 정한다. */

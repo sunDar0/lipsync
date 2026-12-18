@@ -13,6 +13,8 @@ import { listen, send, settle, type Follow, type Place, type Screen } from './wi
 const MODEL = process.env.MOONWALK_MODEL || 'claude-opus-5-5'
 type Effort = 'low' | 'medium' | 'high'
 // 조작은 빠르게 한다. 깊이 생각할 일은 감독이 맡고, 감독이 되돌려 보낸 뒤에는 비서도 더 깊이 생각한다.
+/** 한 차례에 모델이 주고받을 수 있는 횟수. 판단이 아니라 사용량을 지키는 한도다. */
+const MAX_TURNS = Number(process.env.MOONWALK_MAX_TURNS) || 100
 const EFFORT = (process.env.MOONWALK_EFFORT || 'low') as Effort
 const EFFORT_AFTER_RETURN = (process.env.MOONWALK_EFFORT_RETURNED || 'medium') as Effort
 let deeper = false
@@ -96,7 +98,7 @@ let trouble = false
 let troubles = 0
 const KEEP_MARK = '[앱 알림] 계속하는 일의 다음 차례다.'
 const keepText = (t: todos.Todo, more: string) =>
-  `${KEEP_MARK}${more}\n${todos.text([t])}\n한 차례는 뜻이 통하는 한 단위다. 막힌 것을 풀려고 알아보고 다시 해 보는 일은 중간에 끊지 말고 끝까지 한다. 예상과 달랐던 것과 새로 알게 된 것을 learn 으로 적은 뒤, keep 으로 진행을 적고 마친다. 크게 달라진 것이 없으면 (무시) 만 답한다.`
+  `${KEEP_MARK}${more}\n${todos.text([t])}\n한 차례는 뜻이 통하는 한 단위다. 지난번에 하던 것을 그대로 잇지 말고, 화면의 표시와 노트의 '돌아가는 방식'에 비추어 지금 가장 값진 일을 새로 고른다. 예상과 달랐던 것과 새로 알게 된 것을 learn 으로 적은 뒤, keep 으로 진행을 적고 마친다. 크게 달라진 것이 없으면 (무시) 만 답한다.`
 function afterTurn(answer: string) {
   const left = todos.pending()
   if (!left.length) {
@@ -193,7 +195,7 @@ function open() {
       strictMcpConfig: true,
       allowedTools: ['mcp__mac', 'WebSearch', 'WebFetch'],
       // 헤매다가 끝없이 쓰지 않게 한다.
-      maxTurns: 60,
+      maxTurns: MAX_TURNS,
       permissionMode: 'dontAsk',
       settingSources: [],
       persistSession: false,
@@ -232,6 +234,10 @@ async function read(current: Query) {
           if (block.type !== 'text') continue
           const text = block.text.replaceAll(IGNORE, '').trim()
           if (!text) continue
+          if (handing) {
+            handoff += `${text}\n`
+            continue
+          }
           // 조작 직전에 새어 나온 영어 혼잣말일 수 있다. 뒤에 조작이 없을 때만 답으로 본다.
           const korean = text.match(/[가-힣]/g)?.length ?? 0
           const latin = text.match(/[a-z]/gi)?.length ?? 0
@@ -241,6 +247,20 @@ async function read(current: Query) {
         }
       } else if (m.type === 'result') {
         unanswered = 0
+        if (handing) {
+          handing = false
+          halting = false
+          held = ''
+          const left = handoff.trim().slice(0, 4000)
+          console.error(`인수인계: ${left.slice(0, 300) || '(없음)'}`)
+          renew()
+          if (left) carryOver += `[인수인계. 앞 대화의 당신이 남긴 것이다. 화면은 그 뒤 바뀌었을 수 있으니 지금 화면을 믿는다]\n${left}\n\n`
+          const queued = [...afterHandoff, ...afterHalt]
+          afterHandoff = []
+          afterHalt = []
+          for (const run of queued) run()
+          return
+        }
         if (deeper) {
           deeper = false
           current.applyFlagSettings({ effortLevel: EFFORT }).catch((e) => console.error('생각 깊이를 되돌리지 못함:', e))
@@ -261,10 +281,12 @@ async function read(current: Query) {
         if (held) say(unseen ? `${held} 다만 결과를 따로 확인하지는 못했습니다.` : held)
         held = ''
         const answer = closeTurn()
-        if (m.subtype === 'error_max_turns') send({ t: 'say', text: '너무 오래 걸려서 여기서 멈췄습니다.' })
+        // 한도에 닿아 끊겼을 때도 어디까지 했는지는 모델이 사실대로 말한다.
+        if (m.subtype === 'error_max_turns') send({ t: 'say', text: (await work.wrapUp()) || '너무 오래 걸려서 여기서 멈췄습니다.' })
         send({ t: 'idle' })
         afterTurn(answer)
-        if (renewSoon || images >= MAX_IMAGES) renew()
+        if (renewSoon) renew()
+        else if (images >= MAX_IMAGES) askHandoff()
       }
     }
   } catch (e) {
@@ -287,6 +309,28 @@ function describe(error: string): string {
   }
 }
 
+/**
+ * 대화가 길어져 새로 열 때, 무엇을 넘길지는 코드가 고르지 않고 비서가 직접 쓴다.
+ * 기록과 할 일 목록과 노트만으로는 그동안 이해한 것과 하려던 까닭이 넘어가지 않는다.
+ */
+const HANDOFF = `[앱 알림] 이 대화가 길어져 곧 새 대화로 넘어간다. 새 대화의 당신은 지금까지 본 화면과 한 일을 기억하지 못한다. 이어받을 수 있게 인수인계를 쓴다. 도구는 쓰지 않고 글만 쓴다. 사용자에게 전해지지 않는다.
+- 사용자가 바라는 것과 지금까지 된 것
+- 이 프로그램에 대해 이해한 것 가운데 노트에 아직 없는 것
+- 지금 화면이 어떤 상태인지
+- 다음에 하려던 것과 그 까닭, 해 봤는데 안 된 것
+- 사용자가 한 말 가운데 계속 지켜야 할 것
+스무 줄 안으로 쓴다.`
+let handing = false
+let handoff = ''
+let afterHandoff: (() => void)[] = []
+
+function askHandoff() {
+  handing = true
+  handoff = ''
+  unanswered++
+  inbox.push({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'text' as const, text: HANDOFF }] } })
+}
+
 function renew() {
   const old = inbox
   renewSoon = false
@@ -301,6 +345,11 @@ let halting = false
 let afterHalt: (() => void)[] = []
 
 function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow, halted = false) {
+  // 인수인계를 쓰는 동안 들어온 말은 새 대화에서 받는다.
+  if (handing) {
+    afterHandoff.push(() => onUser(text, screen, fromApp, follow, halted))
+    return
+  }
   if (halted && unanswered > 0 && !halting) {
     halting = true
     session.interrupt().catch((e) => console.error('중단 실패:', e))

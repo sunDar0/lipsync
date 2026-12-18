@@ -14,6 +14,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var proceeding: Task<Void, Never>?
     /// 멈추라고 할 때까지 되풀이하는 일이 있다. 차례 사이에 쉬는 동안에도 멈출 수 있어야 한다.
     private var keeping: Bool { model.todos.contains { $0.state == "keep" } }
+    private var probeTimeUp = false
     private lazy var panel = StatusPanel(model: model, wave: ears.wave)
     private lazy var ring = PointerRing()
     private lazy var note = Note()
@@ -58,6 +59,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 Task {
                     try? await Task.sleep(for: .seconds(after))
                     probe.log("정지 요청")
+                    probeTimeUp = true
                     stopAll()
                 }
             }
@@ -261,6 +263,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .idle:
             stopping = false
             setBusy(false)
+            // 계속하는 일을 정한 시간만큼 돌려 보는 점검이면 차례가 끝나도 그 시간까지 이어 간다.
+            if let probe, probe.stopAfter != nil, keeping, !probeTimeUp, lastError.isEmpty { return }
             probe?.finish(lastError.isEmpty ? model.reply : lastError, failed: !lastError.isEmpty)
         case .say(let text):
             guard !stopping else { return }
@@ -311,6 +315,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let r = switch name {
                 case "act": try await self.op.act(args)
                 case "menus": try await self.op.menus(args)
+                case "reflex": try await self.op.reflex(args)
                 case "watch": Operator.Report(text: try await self.watcher.add(args, began: self.askedAt))
                 case "speak": self.setSpeaks(args["on"] as? Bool ?? false)
                 case "unwatch": Operator.Report(text: "\(self.watcher.remove((args["id"] as? NSNumber)?.intValue))가지를 그만 지켜본다.")
@@ -356,7 +361,13 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - 승인
 
     private func ask(_ what: String) async -> Bool {
-        if let probe { probe.log("승인 요청: \(what) -> \(probe.approve ? "승인" : "거절")"); return probe.approve }
+        if let probe {
+            // 점검 실행: 승인하되, 환경 변수에 적은 낱말이 든 요청은 거절한다.
+            let denied = ProcessInfo.processInfo.environment["MOONWALK_PROBE_DENY"].map { what.range(of: $0, options: .regularExpression) != nil } ?? false
+            let ok = probe.approve && !denied
+            probe.log("승인 요청: \(what) -> \(ok ? "승인" : "거절")")
+            return ok
+        }
         reply(false)
         model.question = what
         if speaks { speaker.say("\(what), 실행할까요?") }

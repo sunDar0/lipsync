@@ -57,7 +57,8 @@ const makeEyes = () => createSdkMcpServer({
       '지금 화면을 본다. region 을 주면 그 부분만 확대해서 본다. 결과를 꼼꼼히 확인할 때 쓴다.',
       {
         display: z.number().int().optional(),
-        region: z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() }).optional().describe('전체 화면 이미지의 픽셀 기준 영역'),
+        whole: z.boolean().optional().describe('앞 창만 크게 본 그림을 받고 있을 때, 모니터 전체를 보려면 켠다'),
+        region: z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() }).optional().describe('마지막으로 받은 화면 그림의 픽셀 기준 영역'),
       },
       async (args) => {
         const r = await callApp('look', args)
@@ -81,14 +82,15 @@ const makeEyes = () => createSdkMcpServer({
       '프로그램의 노트에 다음에 더 잘하게 해 줄 것을 적거나 고친다. 그 프로그램이 앞에 나오면 비서에게 자동으로 보인다.',
       {
         app: z.string().min(1).max(60).optional().describe('앞에 있는 프로그램의 노트에 적을 때는 비운다. 다른 프로그램이나 웹 서비스의 노트일 때만 그 이름을 적는다'),
-        add: z.array(z.object({ kind: z.enum(notes.KINDS), text: z.string().min(2).max(240) })).max(12).default([]),
-        remove: z.array(z.number().int()).max(60).default([]).describe('틀렸거나 합친 줄의 번호'),
+        add: z.array(z.object({ kind: z.enum(notes.KINDS).describe("'무엇인가'는 이 프로그램이 무엇을 하는 것이고 어떤 부류이며 그런 것을 잘 쓰는 사람은 보통 무엇을 하는지. '돌아가는 방식'은 프로그램 전체의 얼개(얻는 곳, 쓰는 곳, 다시 차는 것과 주기, 목적에 이어지는 길). '표시'는 이 프로그램이 화면에서 스스로 알려 주는 것(점, 숫자 딱지, 빛남, 색)이 무엇을 뜻하는지. 단추 쓰는 법은 '방법'. '사용자 뜻'에는 사용자가 실제로 한 말에서 나온 것만 적고 짐작은 적지 않는다. '한 때'는 화면에 표시가 없어 알 수 없는 되풀이되는 일만, 마지막으로 한 날짜와 시각을 적고 다시 했으면 옛 줄을 remove 로 지운다"), text: z.string().min(2).max(240) })).max(12).default([]),
+        remove: z.array(z.number().int()).max(80).default([]).describe('틀렸거나 합친 줄의 번호'),
+        fresh: z.boolean().optional().describe('지금 앞에 있지 않은 프로그램의 노트를 처음 만들 때만 켠다'),
       },
-      async ({ app, add, remove }) => {
+      async ({ app, add, remove, fresh }) => {
         try {
           // 같은 프로그램의 노트가 이름이 달라 둘로 갈리지 않게, 앞에 있는 프로그램은 앱이 아는 이름으로 적는다.
           const name = app ?? front
-          const text = notes.learn(name, add, remove)
+          const text = notes.learn(name, add, remove, fresh === true || notes.sameName(name, front))
           send({ t: 'step', text: `배운 것을 적었어요: ${name}` })
           return { content: [{ type: 'text' as const, text }] }
         } catch (e) {

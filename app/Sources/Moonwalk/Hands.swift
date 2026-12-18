@@ -127,6 +127,25 @@ final class Hands {
         try await Task.sleep(for: .milliseconds(20))
     }
 
+    /// 글쇠 조합을 글쇠 번호와 보조 글쇠로 바꾼다.
+    static func keyCode(_ combo: [String]) throws -> (code: CGKeyCode, flags: CGEventFlags) {
+        var flags: CGEventFlags = []
+        var code: CGKeyCode?
+        for part in combo {
+            switch part {
+            case "cmd": flags.insert(.maskCommand)
+            case "shift": flags.insert(.maskShift)
+            case "alt": flags.insert(.maskAlternate)
+            case "ctrl": flags.insert(.maskControl)
+            default:
+                guard let k = codes[part] else { throw Failure("모르는 키입니다: \(part)") }
+                code = k
+            }
+        }
+        guard let code else { throw Failure("누를 키가 없습니다.") }
+        return (code, flags)
+    }
+
     static func parse(_ keys: String) -> [String] {
         let alias = ["command": "cmd", "⌘": "cmd", "option": "alt", "opt": "alt", "⌥": "alt", "control": "ctrl", "⌃": "ctrl",
                      "⇧": "shift", "enter": "return", "escape": "esc", "backspace": "delete", "arrowup": "up", "arrowdown": "down",

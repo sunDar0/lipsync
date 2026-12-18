@@ -60,7 +60,9 @@ async function forward(name: AppTool, args: unknown) {
   if (name === 'act') {
     const steps = (args as { steps: Step[] }).steps
     work.didAct()
-    work.record(`조작: ${steps.map(brief).join(' → ')} ⇒ ${r.error ? '실패' : '됨'}${r.place ? `, 앞 창: ${r.place.app} ${r.place.window}` : ''}${/^\d+\. 실패.*$/m.exec(r.text)?.[0] ? ` (${/^\d+\. 실패.*$/m.exec(r.text)![0]})` : ''}`)
+    const why = (args as { why?: string }).why
+    const expect = (args as { expect?: string }).expect
+    work.record(`조작${why ? `(뜻: ${why})` : ''}${expect ? `(예상: ${expect})` : ''}: ${steps.map(brief).join(' → ')} ⇒ ${r.error ? '실패' : '됨'}${r.place ? `, 앞 창: ${r.place.app} ${r.place.window}` : ''}${/^\d+\. 실패.*$/m.exec(r.text)?.[0] ? ` (${/^\d+\. 실패.*$/m.exec(r.text)![0]})` : ''}`)
     if (r.place?.app) work.setFront(r.place.app)
     if (!r.error) {
       acted = true
@@ -92,7 +94,11 @@ export const makeMacServer = () => createSdkMcpServer({
     tool(
       'act',
       '맥을 조작한다. steps 를 순서대로 실행하고 단계별 결과와 새 화면을 돌려준다. 한 단계가 실패하면 거기서 멈춘다.',
-      { steps: z.array(step).min(1).max(20) },
+      {
+        steps: z.array(step).min(1).max(20),
+        why: z.string().max(120).optional().describe('이 조작으로 무엇을 이루려는지 한 줄. 뻔한 조작이면 비운다. 감독이 당신의 뜻을 알 수 있게 한다'),
+        expect: z.string().max(120).optional().describe('처음 해 보거나 효과를 확실히 모르는 조작일 때: 무엇이 어떻게 바뀔 것으로 보는지. 결과가 오면 이것과 견준다'),
+      },
       (args) => forward('act', args),
     ),
     tool(
@@ -100,12 +106,36 @@ export const makeMacServer = () => createSdkMcpServer({
       '지금 화면을 다시 본다. region 을 주면 그 부분만 확대해서 본다.',
       {
         display: z.number().int().optional().describe('볼 모니터 번호. 없으면 지금 보던 모니터'),
+        whole: z.boolean().optional().describe('앞 창만 크게 본 그림을 받고 있을 때, 모니터 전체를 보려면 켠다'),
         region: z
           .object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() })
           .optional()
-          .describe('전체 화면 이미지의 픽셀 기준 영역'),
+          .describe('마지막으로 받은 화면 그림의 픽셀 기준 영역'),
       },
       (args) => forward('look', args),
+    ),
+    tool(
+      'reflex',
+      '보고 누르기에는 너무 빠른 일에 쓴다. 화면의 좁은 자리를 앱이 초당 수십 번 지켜보다가, 정해 둔 변화가 보이는 순간 바로 키나 클릭을 보낸다. 당신이 한 번 보고 한 번 누르는 데는 몇 초가 걸리므로, 1초 안에 반응해야 하는 일(움직이는 것을 피하거나 맞추기, 때를 맞춰 누르기)은 act 로 하지 말고 이것으로 한다. 끝나면 무슨 일이 있었는지와 새 화면이 돌아온다. 그것을 보고 자리, 크기, 늦춤을 고쳐 다시 부른다. 처음에는 짧게(10~20초) 돌려 값이 맞는지 본다.',
+      {
+        rules: z.array(z.object({
+          region: z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() }).describe('지켜볼 자리. 마지막으로 받은 화면 그림의 픽셀 기준. 바탕만 보이는 좁은 자리로 잡는다'),
+          drift: z.object({ x: z.number().default(0), y: z.number().default(0), width: z.number().default(0), height: z.number().default(0) }).optional().describe('1초마다 region 을 얼마나 옮기고 키울지. 시간이 갈수록 빨라지는 일에 쓴다'),
+          when: z.enum(['object', 'change']).default('object').describe('object: 바탕과 뚜렷이 다른 것이 그 자리에 들어오면. change: 그 자리가 시작할 때의 모습과 달라지면'),
+          percent: z.number().min(0.5).max(90).default(4).describe('그 자리의 몇 %가 달라야 하는지'),
+          key: z.string().optional().describe('누를 키. 예: space, up, cmd+z'),
+          click: z.object({ x: z.number(), y: z.number() }).optional().describe('누를 자리. key 대신'),
+          delay_ms: z.number().min(0).max(2000).default(0).describe('보인 뒤 얼마 있다가 누를지'),
+          cooldown_ms: z.number().min(30).max(5000).default(250).describe('한 번 누른 뒤 이 규칙이 다시 누를 수 있을 때까지'),
+        })).min(1).max(4),
+        seconds: z.number().min(1).max(300).default(30).describe('얼마 동안 할지'),
+        start_key: z.string().optional().describe('지켜보기 시작하면서 한 번 누를 키. 시작 키가 따로 있을 때'),
+        stop_still: z.object({
+          region: z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() }),
+          ms: z.number().min(300).max(10000).default(1500),
+        }).optional().describe('이 자리가 이만큼 움직이지 않으면 끝난 것으로 보고 멈춘다'),
+      },
+      (args) => { work.didAct(); return forward('reflex', args) },
     ),
     tool(
       'menus',
@@ -162,10 +192,10 @@ export const makeMacServer = () => createSdkMcpServer({
       {
         id: z.number().int().optional().describe('[할 일 목록]에 있는 번호. 처음 시작할 때는 비운다'),
         what: z.string().min(2).max(120).optional().describe('처음 시작할 때: 무엇을 계속하는지'),
-        progress: z.string().max(300).optional().describe('지금 단계와 수치, 이번 차례에 한 일, 다음 차례에 할 일. 진전이 있는지 다음에 견줄 수 있게 숫자로 적는다'),
+        progress: z.string().max(300).optional().describe('지금 단계와 수치, 이번 차례에 받은 것과 쓴 것과 나아간 것, 다음 차례에 할 일. 진전이 있는지 다음에 견줄 수 있게 숫자로 적는다'),
         order: z.string().max(200).optional().describe('계속하는 동안 사용자가 새로 덧붙인 지시. 다음 차례에도 지킬 수 있게 무엇을 어떻게 바꾸는지 풀어서 적는다'),
         better: z.string().max(200).optional().describe('이번에 본 화면들에서 목적에 도움이 되는데 아직 안 한 것이 있을 때만 적는다'),
-        stuck: z.string().max(300).optional().describe('이번 차례에 지거나, 실패하거나, 막혀서 넘지 못한 것이 있을 때만 적는다. 무엇을 하다가 어떻게 안 됐는지, 무엇을 해 봤는지. 적으면 감독이 살펴보고 넘을 방법을 찾아 준다'),
+        stuck: z.string().max(300).optional().describe('이번 차례에 지거나, 실패하거나, 막혀서 넘지 못한 것이 있을 때만 적는다. 무엇을 하다가 얼마나 모자랐는지, 무엇이 얼마나 채워지면 다시 올지. 적으면 감독이 살펴본다'),
         wait_sec: z.number().min(1).max(600).optional().describe('다음 차례까지 쉴 시간. 바로 할 일이 남았으면 1, 저절로 진행되는 동안이면 길게'),
       },
       async ({ id, what, progress, order, better, stuck, wait_sec }) => {
@@ -235,14 +265,15 @@ export const makeMacServer = () => createSdkMcpServer({
       {
         app: z.string().min(1).max(60).describe('화면에 나온 앞쪽 앱 이름 그대로. 웹 서비스면 그 서비스 이름'),
         add: z.array(z.object({
-          kind: z.enum(notes.KINDS),
-          text: z.string().min(2).max(240).describe('다음에도 쓸 수 있는 한 가지 사실. 짐작이면 짐작이라고 적는다. 좌표, 개인 정보, 이번에만 맞는 값은 적지 않는다'),
+          kind: z.enum(notes.KINDS).describe("'무엇인가'는 이 프로그램이 무엇을 하는 것이고 어떤 부류이며 그런 것을 잘 쓰는 사람은 보통 무엇을 하는지. '돌아가는 방식'은 프로그램 전체의 얼개(얻는 곳, 쓰는 곳, 다시 차는 것과 주기, 목적에 이어지는 길). '표시'는 이 프로그램이 화면에서 스스로 알려 주는 것(점, 숫자 딱지, 빛남, 색)이 무엇을 뜻하는지. 단추 쓰는 법은 '방법'. '사용자 뜻'에는 사용자가 실제로 한 말에서 나온 것만 적고 짐작은 적지 않는다. '한 때'는 화면에 표시가 없어 알 수 없는 되풀이되는 일만, 마지막으로 한 날짜와 시각을 적고 다시 했으면 옛 줄을 remove 로 지운다"),
+          text: z.string().min(2).max(240).describe('다음에도 쓸 수 있는 한 가지 사실. 짐작이면 짐작이라고 적는다. 좌표와 개인 정보는 적지 않는다. 이번에만 맞는 값도 적지 않되 \'한 때\'의 날짜와 시각은 적는다'),
         })).max(12).default([]),
-        remove: z.array(z.number().int()).max(60).default([]).describe('틀렸거나 합친 줄의 번호'),
+        remove: z.array(z.number().int()).max(80).default([]).describe('틀렸거나 합친 줄의 번호'),
+        fresh: z.boolean().optional().describe('지금 앞에 있지 않은 프로그램의 노트를 처음 만들 때만 켠다'),
       },
-      async ({ app, add, remove }) =>
+      async ({ app, add, remove, fresh }) =>
         local(() => {
-          const text = notes.learn(app, add, remove)
+          const text = notes.learn(app, add, remove, fresh === true || notes.sameName(app, work.front()))
           work.record(`노트에 적음(${app}): ${add.map((a) => a.text).join(' / ').slice(0, 200)}`)
           send({ t: 'step', text: `배운 것을 적었어요: ${app}` })
           return text

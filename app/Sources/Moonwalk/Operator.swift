@@ -44,6 +44,30 @@ final class Operator {
     /// 게임처럼 버튼 정보가 없는 창에서 그림으로 읽은 글자. 자리는 전체 그림의 픽셀 기준.
     private var written: [(text: String, box: CGRect)] = []
     private var canvas = false
+    /// 모델에 보낸 그림이 모니터 전체가 아니라 앞 창만 크게 본 것일 때, 그 창의 자리(모니터 그림의 픽셀)와 확대 배율.
+    /// 모델이 주고받는 좌표는 보낸 그림 기준이고, 안에서는 모두 모니터 그림 기준으로 다룬다.
+    private var zoom: (origin: CGPoint, scale: CGFloat, size: CGSize)?
+
+    /// 모델이 보낸 좌표를 모니터 그림 기준으로 바꾼다. drift 는 움직임의 크기라 자리는 옮기지 않는다.
+    private func plain(_ v: Any, key: String = "") -> Any {
+        guard let z = zoom else { return v }
+        if let list = v as? [Any] { return list.map { plain($0, key: key) } }
+        guard var d = v as? [String: Any] else { return v }
+        for (k, inner) in d where inner is [String: Any] || inner is [Any] { d[k] = plain(inner, key: k) }
+        let moves = key != "drift"
+        func turn(_ a: String, _ origin: CGFloat) { if let n = number(d[a]) { d[a] = NSNumber(value: Double((moves ? origin : 0) + n / z.scale)) } }
+        if number(d["x"]) != nil, number(d["y"]) != nil {
+            turn("x", z.origin.x); turn("y", z.origin.y)
+            for a in ["width", "height"] { if let n = number(d[a]) { d[a] = NSNumber(value: Double(n / z.scale)) } }
+        }
+        turn("to_x", z.origin.x); turn("to_y", z.origin.y)
+        return d
+    }
+    /// 모니터 그림의 좌표를 모델에 보낸 그림의 좌표로 바꾼다.
+    private func shown(_ x: CGFloat, _ y: CGFloat) -> (Int, Int) {
+        guard let z = zoom else { return (Int(x), Int(y)) }
+        return (Int((x - z.origin.x) * z.scale), Int((y - z.origin.y) * z.scale))
+    }
     private var heldFrom = Date.distantPast
     private var heldUntil = Date.distantPast
     private var ahead: (at: Date, work: Task<(image: String?, text: String), Error>)?
@@ -153,7 +177,7 @@ final class Operator {
     var frontBundle: String { front?.bundleIdentifier ?? "" }
     func hasApp(_ name: String) -> Bool { findApp(name) != nil }
 
-    func observe(_ display: Display) async throws -> (image: String?, text: String) {
+    func observe(_ display: Display, whole: Bool = false) async throws -> (image: String?, text: String) {
         seenAt = Date()
         seenApp = front?.processIdentifier
         let all = windows()
@@ -177,8 +201,22 @@ final class Operator {
             let k = display.pointsPerPixel, d = display.bounds, seen = w.intersection(d)
             written = await readText(display, CGRect(x: (seen.minX - d.minX) / k, y: (seen.minY - d.minY) / k, width: seen.width / k, height: seen.height / k))
         }
+        // 글자와 단추 정보가 없는 창은 그림이 전부다. 그 창이 모니터의 일부만 차지하면 창만 잘라 크게 보낸다.
+        zoom = nil
+        var image = s.image
+        // 같은 앱의 더 큰 창이 뒤에 있으면 앞 창은 그 위에 뜬 작은 창이다. 그것만 잘라 보내면 본래 창을 못 본다.
+        let over = active.map { a in all.contains { $0.pid == a.pid && $0.id != a.id && $0.frame.width * $0.frame.height > a.frame.width * a.frame.height } } ?? false
+        if canvas, !whole, !over, let w = active?.frame {
+            let k = display.pointsPerPixel, d = display.bounds, seen = w.intersection(d)
+            let area = CGRect(x: (seen.minX - d.minX) / k, y: (seen.minY - d.minY) / k, width: seen.width / k, height: seen.height / k)
+            if seen.width * seen.height < d.width * d.height * 0.5, area.width > 40, area.height > 40,
+               let near = try? await eyes.shot(display, region: area), CGFloat(near.image.width) > area.width * 1.2 {
+                image = near.image
+                zoom = (area.origin, CGFloat(near.image.width) / area.width, CGSize(width: near.image.width, height: near.image.height))
+            }
+        }
         onView(display)
-        return (Eyes.jpeg(s.image), describe(scene, display, all))
+        return (Eyes.jpeg(image), describe(scene, display, all))
     }
 
     /// 창 부분을 원본 해상도로 잘라 글자를 읽는다. 이 맥 안에서만 처리한다.
@@ -221,7 +259,8 @@ final class Operator {
         return written.filter { $0.box.insetBy(dx: -26, dy: -18).contains(CGPoint(x: x, y: y)) }.map(\.text)
     }
 
-    func look(_ args: [String: Any]) async throws -> Report {
+    func look(_ raw: [String: Any]) async throws -> Report {
+        let args = plain(raw) as? [String: Any] ?? raw
         var display = shot?.display ?? frontDisplay()
         if let n = number(args["display"]).map({ Int($0) }) {
             guard let d = Display.all.first(where: { $0.number == n }) else { throw Failure("모니터 \(n) 은(는) 없습니다.") }
@@ -232,7 +271,7 @@ final class Operator {
             let zoom = try await eyes.shot(display, region: CGRect(x: x, y: y, width: w, height: h))
             return Report(text: "모니터 \(display.number) 의 일부를 확대한 그림이다. 누를 때 좌표는 이 그림이 아니라 전체 그림 기준으로 적는다.", image: Eyes.jpeg(zoom.image))
         }
-        let o = try await observe(display)
+        let o = try await observe(display, whole: args["whole"] as? Bool ?? false)
         return Report(text: o.text, image: o.image)
     }
 
@@ -250,13 +289,73 @@ final class Operator {
         return Report(text: text)
     }
 
+    /// 보고 누르기에는 너무 빠른 일: 모델이 정한 곳을 빠르게 지켜보다가 정한 변화가 보이면 바로 누른다.
+    func reflex(_ raw: [String: Any]) async throws -> Report {
+        let args = plain(raw) as? [String: Any] ?? raw
+        let display = shot?.display ?? frontDisplay()
+        let k = display.pointsPerPixel
+        func rect(_ v: Any?) -> CGRect? {
+            guard let r = v as? [String: Any], let x = number(r["x"]), let y = number(r["y"]),
+                  let w = number(r["width"]), let h = number(r["height"]) else { return nil }
+            return CGRect(x: x * k, y: y * k, width: w * k, height: h * k)
+        }
+        var rules: [Reflex.Rule] = []
+        for raw in args["rules"] as? [[String: Any]] ?? [] {
+            guard let area = rect(raw["region"]) else { throw Failure("규칙마다 region 이 있어야 한다.") }
+            var rule = Reflex.Rule(area: area)
+            if let d = raw["drift"] as? [String: Any] {
+                rule.drift = CGRect(x: (number(d["x"]) ?? 0) * k, y: (number(d["y"]) ?? 0) * k,
+                                    width: (number(d["width"]) ?? 0) * k, height: (number(d["height"]) ?? 0) * k)
+            }
+            rule.object = (raw["when"] as? String ?? "object") != "change"
+            rule.percent = min(max(Double(number(raw["percent"]) ?? 4), 0.5), 90)
+            rule.delay = Double(number(raw["delay_ms"]) ?? 0) / 1000
+            rule.cooldown = max(Double(number(raw["cooldown_ms"]) ?? 250), 30) / 1000
+            if let keys = raw["key"] as? String, !keys.isEmpty {
+                (rule.key, rule.flags) = try Hands.keyCode(Hands.parse(keys))
+            } else if let c = raw["click"] as? [String: Any], let x = number(c["x"]), let y = number(c["y"]) {
+                rule.click = try screenPoint(x, y)
+            } else { throw Failure("규칙마다 key 나 click 이 있어야 한다.") }
+            rules.append(rule)
+        }
+        guard !rules.isEmpty else { throw Failure("규칙이 없다.") }
+        let seconds = min(max(Double(number(args["seconds"]) ?? 30), 1), 300)
+        var still: (area: CGRect, after: TimeInterval)?
+        if let s = args["stop_still"] as? [String: Any], let area = rect(s["region"]) {
+            still = (area, max(Double(number(s["ms"]) ?? 1500), 300) / 1000)
+        }
+        try await ready()
+        let app = front?.processIdentifier
+        let voice = voiceCount
+        let reflex = Reflex(display: display, rules: rules, still: still, limit: seconds)
+        try await reflex.start()
+        let started = Date()
+        if let keys = args["start_key"] as? String, !keys.isEmpty { try await hands.press(Hands.parse(keys)) }
+        onStep("빠르게 지켜보며 누르는 중")
+        while reflex.ended == nil {
+            try? await Task.sleep(for: .milliseconds(80))
+            if Task.isCancelled { await reflex.stop("사용자가 멈춤") }
+            else if voiceCount != voice { await reflex.stop("사용자가 새로 말함") }
+            else if hands.lastUserPress > started { await reflex.stop("사용자가 직접 마우스나 키보드를 누름") }
+            else if let app, let now = front, now.processIdentifier != app { await reflex.stop("앞쪽 앱이 바뀜") }
+            else if Date().timeIntervalSince(started) > seconds + 3 { await reflex.stop("정한 시간이 다 됨") }
+        }
+        await reflex.stop("")
+        try Task.checkCancellation()
+        await eyes.settle()
+        let o = try await observe(display)
+        return Report(text: reflex.summary() + "\n\n" + o.text, image: o.image)
+    }
+
     func act(_ args: [String: Any]) async throws -> Report {
-        let steps = args["steps"] as? [[String: Any]] ?? []
+        // 좌표는 모델이 마지막으로 본 그림 기준이다. 조작하는 사이 화면을 다시 보아도 흔들리지 않게 먼저 바꿔 둔다.
+        let steps = (plain(args["steps"] ?? []) as? [[String: Any]]) ?? []
         let voice = voiceCount
         actVoice = voice
         let before = frontWindow()?.id
         let known = choices()
         let knownApp = scene.pid
+        let wasWritten = canvas ? written : []
         var view = shot?.display ?? frontDisplay()
         touched = nil
         var log: [String] = []
@@ -306,6 +405,17 @@ final class Operator {
             // 화면이 통째로 바뀌었으면 전부 새것이라 짚어 줄 것이 없다.
             if (1...12).contains(fresh.count) {
                 log.append("방금 새로 나타난 것: " + fresh.map { "'\($0)'" }.joined(separator: ", ") + ". 시킨 일의 목적에 도움이 되는지 살핀다.")
+            }
+            // 같은 자리의 글자가 달라졌으면 조작이 무엇을 바꿨는지 알 수 있는 사실이다. 뜻은 모델이 읽는다.
+            let turned = written.compactMap { now -> String? in
+                guard let old = wasWritten.first(where: { abs($0.box.midX - now.box.midX) < 14 && abs($0.box.midY - now.box.midY) < 8 }),
+                      old.text.count <= 24, now.text.count <= 24,
+                      // 글자를 잘못 읽어 흔들리는 것은 빼고, 숫자가 달라진 것만 알린다.
+                      old.text.filter(\.isNumber) != now.text.filter(\.isNumber) else { return nil }
+                return "'\(old.text)' → '\(now.text)'"
+            }
+            if (1...14).contains(turned.count) {
+                log.append("같은 자리에서 달라진 숫자: " + turned.joined(separator: ", ") + ". 조작이 바꾼 것인지, 저절로 움직이는 값인지 가려 본다.")
             }
         }
         return Report(text: log.joined(separator: "\n") + "\n\n[현재 화면]\n" + o.text, image: o.image, failed: failed, place: await place())
@@ -599,16 +709,20 @@ final class Operator {
         }
         lines.append("이 모니터의 앞쪽 앱: \(scene.app.isEmpty ? "없음" : scene.app)" + (scene.window.isEmpty ? "" : " / 창: \(scene.window)"))
         for (i, e) in scene.items.enumerated() {
-            let x = Int((e.frame.midX - d.minX) / scale), y = Int((e.frame.midY - d.minY) / scale)
+            let (x, y) = shown((e.frame.midX - d.minX) / scale, (e.frame.midY - d.minY) / scale)
             var line = "[\(i + 1)] \(e.role)"
             if !e.name.isEmpty { line += " \"\(e.name)\"" }
             if !e.value.isEmpty, e.value != e.name { line += " 값=\"\(e.value)\"" }
-            lines.append(line + " (\(x),\(y))" + (e.focused ? " 입력 중" : ""))
+            // 창만 크게 본 그림에서는 메뉴 막대처럼 그림 밖에 있는 것도 있다. 번호로는 그대로 누를 수 있다.
+            let outside = zoom.map { x < 0 || y < 0 || CGFloat(x) > $0.size.width || CGFloat(y) > $0.size.height } ?? false
+            lines.append(line + (outside ? " (그림 밖)" : " (\(x),\(y))") + (e.focused ? " 입력 중" : ""))
         }
         if scene.items.isEmpty { lines.append("요소 목록 없음. 이미지 좌표를 쓴다.") }
         if canvas {
             lines.append("버튼 정보가 없는 창이라 그림에서 읽은 글자다. 번호가 없으니 x, y 좌표로 누르고, 글자가 있는 버튼이면 name 에 그 글자를 적는다. 화면이 움직여도 앱이 그 글자를 확인하고 누른다. 잘못 읽었을 수 있다.")
-            lines += written.map { "\"\($0.text)\" (\(Int($0.box.midX)),\(Int($0.box.midY)))" }
+            lines.append("글자 없는 그림 단추와 표시(점, 숫자 딱지, 빛나는 테두리)는 이 목록에 없다. 그림에서 직접 찾는다.")
+            if zoom != nil { lines.append("그림은 모니터 전체가 아니라 앞 창만 크게 본 것이고, 좌표도 이 그림 기준이다. 창 밖이나 다른 창을 보려면 look 의 whole 을 켠다.") }
+            lines += written.map { let (x, y) = shown($0.box.midX, $0.box.midY); return "\"\($0.text)\" (\(x),\(y))" }
         }
         return lines.joined(separator: "\n")
     }
