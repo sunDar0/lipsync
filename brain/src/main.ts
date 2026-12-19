@@ -1,5 +1,5 @@
 import { query, type Query, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
-import { IGNORE, SYSTEM_PROMPT } from './prompt.ts'
+import { HEED, IGNORE, SYSTEM_PROMPT } from './prompt.ts'
 import * as advisor from './advisor.ts'
 import { index } from './guides.ts'
 import * as history from './history.ts'
@@ -233,13 +233,30 @@ async function read(current: Query) {
           send({ t: 'error', message: describe(m.error), auth: m.error === 'authentication_failed' })
           continue
         }
+        // 들은 말을 자기에게 한 말로 받아들였는지 앱에 알린다. 무시한다고 쓰면 가장 먼저 들은 말을, 그 밖에 움직이거나 답하면 남은 말 모두를 가린다.
+        if (heardOpen.length) {
+          const texts = m.message.content.filter((b) => b.type === 'text').map((b) => b.text)
+          const said = (mark: string) => texts.some((t) => t.includes(mark))
+          const settle = (heeded: boolean) => {
+            const { uid } = heardOpen.shift()!
+            console.error(`들은 말 ${uid}: ${heeded ? '받아들임' : '무시함'}`)
+            send({ t: 'heard', uid, heeded })
+          }
+          if (said(IGNORE)) settle(false)
+          else if (heardOpen[0]!.during) {
+            // 하던 일 도중의 말은 그 말을 보기 전에 정한 조작이 먼저 나올 수 있다. 표시를 했을 때만 받아들인 것으로 본다.
+            if (said(HEED)) settle(true)
+          } else if (m.message.content.some((b) => b.type === 'tool_use') || texts.some((t) => t.replaceAll(IGNORE, '').trim())) {
+            while (heardOpen.length && !heardOpen[0]!.during) settle(true)
+          }
+        }
         for (const block of m.message.content) {
           if (block.type === 'tool_use') {
             images++
             held = ''
           }
           if (block.type !== 'text') continue
-          const text = block.text.replaceAll(IGNORE, '').trim()
+          const text = block.text.replaceAll(IGNORE, '').replaceAll(HEED, '').trim()
           if (!text) continue
           if (handing) {
             handoff += `${text}\n`
@@ -254,6 +271,7 @@ async function read(current: Query) {
         }
       } else if (m.type === 'result') {
         unanswered = 0
+        heardOpen = []
         if (handing) {
           handing = false
           halting = false
@@ -356,11 +374,13 @@ function renew() {
 /** 사용자가 말로 멈췄을 때, 하던 차례가 실제로 끝난 뒤에 그 말을 넘긴다. */
 let halting = false
 let afterHalt: (() => void)[] = []
+/** 비서가 아직 받아들였는지 무시했는지 드러내지 않은 말들. */
+let heardOpen: { uid: number; during: boolean }[] = []
 
-function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow, halted = false) {
+function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow, halted = false, uid?: number) {
   // 인수인계를 쓰는 동안 들어온 말은 새 대화에서 받는다.
   if (handing) {
-    afterHandoff.push(() => onUser(text, screen, fromApp, follow, halted))
+    afterHandoff.push(() => onUser(text, screen, fromApp, follow, halted, uid))
     return
   }
   if (halted && unanswered > 0 && !halting) {
@@ -368,12 +388,13 @@ function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow,
     session.interrupt().catch((e) => console.error('중단 실패:', e))
   }
   if (halting) {
-    afterHalt.push(() => onUser(text, screen, fromApp, follow, halted))
+    afterHalt.push(() => onUser(text, screen, fromApp, follow, halted, uid))
     return
   }
   send({ t: 'busy' })
   const during = unanswered > 0 && saids.length > 0
   unanswered++
+  if (uid !== undefined && !fromApp) heardOpen.push({ uid, during: during && !halted })
   if (screen.image) images++
   const guides = index()
   // 바뀌었을 때만 다시 알려 준다.
@@ -391,8 +412,10 @@ function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow,
   const plan = todo ? `[할 일 목록]\n${todo}\n\n` : ''
   const label = fromApp ? '앱이 보낸 소식' : halted ? '사용자가 말해서 앱이 조작을 멈췄다' : during ? '하던 일 도중에 들어온 사용자의 말' : '사용자의 말'
   // 말이 끊겨 들어왔는지는 사실만 알려 주고 비서가 정한다.
+  // 하던 일 도중의 말은 대꾸 없이 일만 이어 가면 받아들였는지 알 수 없다.
+  const aside = during && !fromApp && !halted ? `\n(당신에게 한 말이 아니면 ${IGNORE}, 당신에게 한 말이면 ${HEED} 이라고 먼저 한 번 쓴다. 그러고 나서 하던 일을 잇거나 그 말대로 한다.)` : ''
   const gap = !fromApp && follow ? `\n(바로 앞에 들은 말: "${follow.before}". 그 말이 끝나고 ${follow.after.toFixed(1)}초 뒤에 이 말이 시작됐다.)` : ''
-  const body = `${carryOver}${done}${known}${have}${lessons}${plan}[지금] ${new Date().toLocaleString('sv-SE')}\n\n[${label}]\n${text}${gap}\n\n[현재 화면]\n${screen.text}`
+  const body = `${carryOver}${done}${known}${have}${lessons}${plan}[지금] ${new Date().toLocaleString('sv-SE')}\n\n[${label}]\n${text}${gap}${aside}\n\n[현재 화면]\n${screen.text}`
   carryOver = ''
   const repeat = text.startsWith(KEEP_MARK)
   if (!repeat) saids.push(fromApp ? text.split('\n')[0]!.slice(0, 360) : text)
@@ -431,7 +454,7 @@ open()
 advisor.warm()
 listen((m) => {
   switch (m.t) {
-    case 'user': return onUser(m.text, m.screen, m.fromApp === true, m.follow, m.halted === true)
+    case 'user': return onUser(m.text, m.screen, m.fromApp === true, m.follow, m.halted === true, m.uid)
     case 'judge':
       void work.approval(m.what, m.text).then((ok) => send({ t: 'judged', ok, text: m.text }), () => send({ t: 'judged', ok: null, text: m.text }))
       return

@@ -1,6 +1,6 @@
 import { createInterface } from 'node:readline'
 
-export type AppTool = 'act' | 'look' | 'peek' | 'menus' | 'reflex' | 'watch' | 'unwatch' | 'speak' | 'watch_me' | 'hide'
+export type AppTool = 'act' | 'look' | 'peek' | 'menus' | 'reflex' | 'watch' | 'unwatch' | 'speak' | 'watch_me' | 'hide' | 'voice'
 
 export interface Screen { image?: string; text: string }
 
@@ -11,7 +11,7 @@ export interface Place { app: string; window: string; document: string }
 export interface Follow { before: string; after: number }
 
 export type FromApp =
-  | { t: 'user'; text: string; screen: Screen; fromApp?: boolean; follow?: Follow; halted?: boolean }
+  | { t: 'user'; text: string; screen: Screen; fromApp?: boolean; follow?: Follow; halted?: boolean; uid?: number }
   | { t: 'judge'; text: string; what: string }
   | { t: 'result'; id: number; text: string; image?: string; error?: boolean; place?: Place }
   | { t: 'forget' }
@@ -27,6 +27,8 @@ export type ToApp =
   | { t: 'idle' }
   | { t: 'halted' }
   | { t: 'judged'; ok: boolean | null; text: string }
+  /** 들은 말 하나를 비서가 자기에게 한 말로 받아들였는지. 앱이 주인 목소리를 익히는 데 쓴다. */
+  | { t: 'heard'; uid: number; heeded: boolean }
   | { t: 'todos'; items: { what: string; state: string; note: string }[] }
   | { t: 'continue'; text: string; after?: number }
   | { t: 'say'; text: string }

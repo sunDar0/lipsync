@@ -17,6 +17,8 @@ final class Brain {
         case due(Due)
         case undue(Int)
         case permitted(Bool)
+        /// 들은 말 하나를 비서가 자기에게 한 말로 받아들였는지.
+        case heard(Int, heeded: Bool)
     }
 
     /// 때가 된 일정. 언제 시작할지는 앱이 단계에 따라 정한다.
@@ -122,8 +124,9 @@ final class Brain {
         p?.terminate()
     }
 
-    func user(_ text: String, screen: [String: Any], fromApp: Bool, before: String? = nil, rest: TimeInterval? = nil, halted: Bool = false) {
+    func user(_ text: String, screen: [String: Any], fromApp: Bool, before: String? = nil, rest: TimeInterval? = nil, halted: Bool = false, uid: Int? = nil) {
         var m: [String: Any] = ["t": "user", "text": text, "screen": screen, "fromApp": fromApp]
+        if let uid { m["uid"] = uid }
         if let before, let rest { m["follow"] = ["before": before, "after": rest] }
         if halted { m["halted"] = true }
         send(m)
@@ -176,6 +179,7 @@ final class Brain {
                              allowed: m["allowed"] as? String ?? "", late: (m["late"] as? NSNumber)?.doubleValue ?? 0, force: m["force"] as? Bool ?? false)))
         case "undue": onEvent(.undue(m["id"] as? Int ?? 0))
         case "permitted": onEvent(.permitted(m["ok"] as? Bool ?? false))
+        case "heard": onEvent(.heard(m["uid"] as? Int ?? 0, heeded: m["heeded"] as? Bool ?? false))
         case "error": onEvent(.error(m["message"] as? String ?? "알 수 없는 오류", auth: m["auth"] as? Bool ?? false))
         case "call":
             onEvent(.call(id: m["id"] as? Int ?? 0, name: m["name"] as? String ?? "", args: m["args"] as? [String: Any] ?? [:]))

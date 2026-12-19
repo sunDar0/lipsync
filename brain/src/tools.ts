@@ -224,6 +224,16 @@ export const makeMacServer = () => createSdkMcpServer({
       (args) => forward('hide', args),
     ),
     tool(
+      'voice',
+      '앱이 누구 목소리의 말을 전할지에 대해 사용자가 한 말을 처리한다. 앱은 일을 가장 많이 시킨 목소리를 스스로 익혀 주인으로 정하고, 그 뒤로는 그 목소리의 말만 전한다. 결과로 지금 상태가 온다.',
+      {
+        action: z.enum(['status', 'relearn', 'off', 'on', 'mine']).describe(
+          'status: 지금 상태를 본다. relearn: 익힌 것을 지우고 처음부터 다시 익힌다. off: 누구 말이든 전하게 한다. on: 다시 주인 목소리만 전하게 한다. mine: 방금 다른 목소리라고 넘긴 말이 사실은 사용자 것이라고 할 때',
+        ),
+      },
+      (args) => forward('voice', args),
+    ),
+    tool(
       'speak',
       '답을 소리로도 읽을지 정한다. 사용자가 소리 내서 읽어 달라거나 읽지 말라고 했을 때 쓴다.',
       { on: z.boolean().describe('소리로 읽으면 true, 글로만 보이면 false') },

@@ -30,6 +30,8 @@ final class Ears {
 
     /// 사람 목소리가 마지막으로 들린 때.
     var lastVoice: Date { feeder?.lastVoice ?? .distantPast }
+    /// 방금 넘긴 말의 소리(16kHz). 누구 목소리인지 가리는 데 쓴다.
+    private(set) var lastClip: [Float] = []
 
     func start() async throws {
         guard !listening else { return }
@@ -246,6 +248,7 @@ final class Ears {
                 self.settled = ""
                 self.tentative = ""
                 let rest = ended.flatMap { e in began.map { max(0, $0.timeIntervalSince(e)) } }
+                self.lastClip = feeder.clip(from: (began ?? voice.addingTimeInterval(-4)).addingTimeInterval(-0.2), to: voice.addingTimeInterval(0.15))
                 began = nil
                 if !Task.isCancelled, !Self.isFiller(text) {
                     ended = voice
@@ -262,6 +265,43 @@ private final class Feeder: @unchecked Sendable {
     private let sink: AsyncStream<AnalyzerInput>.Continuation
     private var converter: AVAudioConverter?
     private let lock = NSLock()
+    /// 최근 소리를 목소리 구분용 형식으로 들고 있는다.
+    private static let voiceFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)!
+    private var voiceConverter: AVAudioConverter?
+    private var recent: [Float] = []
+    private var recentEnd = Date.distantPast
+
+    private func remember(_ buffer: AVAudioPCMBuffer) {
+        if voiceConverter?.inputFormat != buffer.format {
+            voiceConverter = AVAudioConverter(from: buffer.format, to: Self.voiceFormat)
+            voiceConverter?.primeMethod = .none
+        }
+        let room = AVAudioFrameCount(Double(buffer.frameLength) * 16000 / buffer.format.sampleRate) + 32
+        guard let voiceConverter, let out = AVAudioPCMBuffer(pcmFormat: Self.voiceFormat, frameCapacity: room) else { return }
+        var given = false
+        var error: NSError?
+        voiceConverter.convert(to: out, error: &error) { _, status in
+            if given { status.pointee = .noDataNow; return nil }
+            given = true
+            status.pointee = .haveData
+            return buffer
+        }
+        guard error == nil, out.frameLength > 0, let data = out.floatChannelData else { return }
+        lock.withLock {
+            recent.append(contentsOf: UnsafeBufferPointer(start: data[0], count: Int(out.frameLength)))
+            if recent.count > 16000 * 30 { recent.removeFirst(recent.count - 16000 * 24) }
+            recentEnd = Date()
+        }
+    }
+
+    /// 그 사이에 들어온 소리.
+    func clip(from: Date, to: Date) -> [Float] {
+        lock.withLock {
+            let end = recent.count - Int(max(0, recentEnd.timeIntervalSince(to)) * 16000)
+            let start = max(0, recent.count - Int(max(0, recentEnd.timeIntervalSince(from)) * 16000))
+            return start < end ? Array(recent[start..<min(end, recent.count)]) : []
+        }
+    }
     private var _muted = false
     private var _lastVoice = Date.distantPast
     private var floor: Float = 0.002
@@ -294,6 +334,7 @@ private final class Feeder: @unchecked Sendable {
     func feed(_ incoming: AVAudioPCMBuffer) {
         guard !muted, let buffer = firstChannel(incoming) else { return }
         measure(buffer)
+        remember(buffer)
         if converter?.inputFormat != buffer.format {
             converter = AVAudioConverter(from: buffer.format, to: format)
             converter?.primeMethod = .none

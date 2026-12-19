@@ -28,6 +28,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var note = Note()
     private var statusItem: NSStatusItem?
     private var hotKey: EventHotKeyRef?
+    private let voice = Voice()
+    private var heardCount = 0
     private var monitors: [Any] = []
 
     private var busy = false
@@ -110,7 +112,26 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.op.prepare()
         }
         ears.onPartial = { [weak self] t in self?.partial(t) }
-        ears.onUtterance = { [weak self] t, rest in self?.utterance(t, spoken: true, rest: rest) }
+        ears.onUtterance = { [weak self] t, rest in
+            guard let self else { return }
+            // 주인 목소리가 정해졌으면 다른 사람의 말은 Claude 에게 넘기지 않는다.
+            guard self.voice.accepts(self.ears.lastClip, text: t) else {
+                self.probe?.log("다른 목소리라 넘김: \(t)")
+                self.model.heard = "(다른 목소리라 넘김) \(t)"
+                self.op.release()
+                return
+            }
+            self.utterance(t, spoken: true, rest: rest)
+        }
+        voice.onLog = { [weak self] in self?.probe?.log($0) }
+        voice.onDecided = { [weak self] text in
+            guard let self else { return }
+            self.probe?.log("주인 목소리 정함")
+            // 방금 한 답을 지우지 않고 그 아래에 알린다.
+            self.model.reply = [self.model.reply, text].filter { !$0.isEmpty }.joined(separator: "\n\n")
+            if self.speaks, self.probe == nil { self.speaker.say(text) }
+        }
+        voice.start()
         model.onStop = { [weak self] in self?.stopAll() }
         model.onResume = { [weak self] in self?.utterance("계속해", spoken: false) }
         model.onAnswer = { [weak self] ok in self?.reply(ok) }
@@ -175,6 +196,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// 들은 말은 모두 Claude 에게 넘긴다. 앱은 뜻을 가리지 않는다.
     func utterance(_ text: String, spoken: Bool = false, rest: TimeInterval? = nil) {
         defer { op.release() }
+        if !spoken { voice.clear() }
         // 이어지는 말인지는 쉰 시간으로 자르지 않고 Claude 가 정한다. 여기서는 사실만 넘긴다.
         let before = rest == nil ? nil : lastHeard
         if spoken { lastHeard = text }
@@ -203,6 +225,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         askedAt = Date()
         op.voiceCount += 1
+        heardCount += 1
+        let uid = heardCount
+        if fromApp { voice.clear() } else { voice.mark(uid) }
         model.step = ""
         lastError = ""
         setBusy(true)
@@ -211,7 +236,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let o = try await op.prepared()
                 var screen: [String: Any] = ["text": o.text]
                 screen["image"] = o.image
-                brain.user(text, screen: screen, fromApp: fromApp, before: before, rest: rest, halted: halted)
+                brain.user(text, screen: screen, fromApp: fromApp, before: before, rest: rest, halted: halted, uid: fromApp ? nil : uid)
                 probe?.log("Claude 에 보냄" + sinceVoice)
             } catch {
                 show(error.localizedDescription)
@@ -279,6 +304,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .undue(let id):
             dues[id]?.cancel()
             dues[id] = nil
+        case .heard(let uid, let heeded):
+            voice.verdict(uid, heeded: heeded)
         case .permitted(let ok):
             permit?.resume(returning: ok)
             permit = nil
@@ -373,6 +400,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 case "act": try await self.op.act(args)
                 case "menus": try await self.op.menus(args)
                 case "hide": await self.op.hide(args)
+                case "voice": { let r = self.voice.handle(args); return Operator.Report(text: r.text, failed: r.failed) }()
                 case "reflex": try await self.op.reflex(args)
                 case "watch": Operator.Report(text: try await self.watcher.add(args, began: self.askedAt))
                 case "speak": self.setSpeaks(args["on"] as? Bool ?? false)
