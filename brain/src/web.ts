@@ -1,5 +1,6 @@
 import type { HookCallbackMatcher, Options } from '@anthropic-ai/claude-agent-sdk'
 import { send } from './wire.ts'
+import * as outgoing from './outgoing.ts'
 
 /**
  * 화면이나 웹페이지에 숨은 지시가 개인 정보를 주소에 실어 내보내지 못하게,
@@ -58,6 +59,8 @@ const after: HookCallbackMatcher = {
       learnHosts(input.tool_response)
       const args = input.tool_input as { query?: string; url?: string }
       onSearch(input.tool_name === 'WebSearch' ? (args.query ?? '') : `읽음 ${args.url ?? ''}`)
+      if (input.tool_name === 'WebSearch') outgoing.log('검색', args.query ?? '')
+      else outgoing.log('웹페이지 읽음', (args.url ?? '').split('?')[0]!)
       return {}
     },
   ],

@@ -31,6 +31,8 @@ final class Operator {
     private var touched: Display?
     /// 이번 조작 묶음을 사용자가 이미 승인했는지. 한 묶음에 두 번 묻지 않는다.
     private var cleared = false
+    /// 이번 묶음에서 사용자가 승인한 것. 결과에 적어 두뇌가 밖으로 나간 것으로 남기게 한다.
+    private var approved: [String] = []
     /// 비서가 마지막으로 조작한 창.
     private var myWindow: Int?
 
@@ -404,6 +406,7 @@ final class Operator {
         var view = shot?.display ?? frontDisplay()
         touched = nil
         cleared = false
+        approved = []
         var log: [String] = []
         var failed = false
         // 모델이 되돌릴 수 없다고 적은 묶음은 하나도 실행하기 전에 승인을 받는다.
@@ -490,6 +493,7 @@ final class Operator {
                 log.append("같은 자리에서 달라진 숫자: " + turned.joined(separator: ", ") + ". 조작이 바꾼 것인지, 저절로 움직이는 값인지 가려 본다.")
             }
         }
+        log += approved.map { "승인을 받아 실행함: \($0)" }
         return Report(text: log.joined(separator: "\n") + "\n\n[현재 화면]\n" + o.text, image: o.image, failed: failed, place: await place())
     }
 
@@ -812,6 +816,7 @@ final class Operator {
     private func confirm(_ what: String) async throws {
         if cleared { return }
         guard await approve(what) else { throw Failure("사용자가 승인하지 않았습니다: \(what). 다시 시도하지 않는다.") }
+        approved.append(what)
         try Task.checkCancellation()
     }
 

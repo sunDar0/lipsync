@@ -3,6 +3,7 @@ import { z } from 'zod'
 import * as guides from './guides.ts'
 import * as notes from './notes.ts'
 import * as history from './history.ts'
+import * as outgoing from './outgoing.ts'
 import * as work from './work.ts'
 import * as schedule from './schedule.ts'
 import * as todos from './todos.ts'
@@ -55,7 +56,17 @@ export function whenForgotten(f: typeof onForget) {
   onForget = f
 }
 
-async function forward(name: AppTool, args: unknown) {
+/** 값을 실은 주소를 사용자가 말한 적 없는 사이트로 여는 조작이면, 모델이 적지 않았어도 승인을 받게 한다. */
+function netted(args: unknown): { args: unknown; hosts: string[] } {
+  const a = args as { steps?: Step[]; risky?: string }
+  const caught = (a.steps ?? []).filter((s) => s.action === 'open_url' && s.url).map((s) => outgoing.carries(s.url!, work.saidText())).filter((c) => c !== null)
+  if (!caught.length) return { args, hosts: [] }
+  return { args: { ...a, risky: [a.risky, ...caught.map((c) => c.why)].filter(Boolean).join(' / ') }, hosts: caught.map((c) => c.host) }
+}
+
+async function forward(name: AppTool, raw: unknown) {
+  const net = name === 'act' ? netted(raw) : { args: raw, hosts: [] }
+  const args = net.args
   const r = await callApp(name, args)
   if (name === 'act') {
     const steps = (args as { steps: Step[] }).steps
@@ -65,6 +76,23 @@ async function forward(name: AppTool, args: unknown) {
     const seen = (args as { seen?: string[] }).seen
     const risky = (args as { risky?: string }).risky
     if (seen?.length) work.sawMore(seen)
+    // 밖으로 나간 것을 남긴다. 글의 내용은 적지 않는다.
+    const done = [...r.text.matchAll(/^(\d+)\. 완료/gm)].map((m) => steps[+m[1]! - 1]).filter((s) => s !== undefined)
+    for (const s of done) {
+      if (s.action === 'open_url' && s.url) {
+        try {
+          const u = new URL(s.url.includes('://') ? s.url : `https://${s.url}`)
+          let load = u.search + u.hash
+          try {
+            load = decodeURIComponent(load)
+          } catch { /* 풀리지 않으면 그대로 센다 */ }
+          outgoing.log('주소 열기', u.hostname + u.pathname, load.length)
+        } catch { /* 주소가 아니면 앱이 이미 거절했다 */ }
+      }
+    }
+    for (const [, what] of r.text.matchAll(/^승인을 받아 실행함: (.*)$/gm)) outgoing.log('승인받아 실행', what!)
+    // 물어서 허락받은 사이트는 다음부터 묻지 않는다.
+    if (net.hosts.length && /^승인을 받아 실행함: /m.test(r.text)) net.hosts.forEach(outgoing.trust)
     work.record(`조작${risky ? `(위험: ${risky})` : ''}${why ? `(뜻: ${why})` : ''}${expect ? `(예상: ${expect})` : ''}: ${steps.map(brief).join(' → ')} ⇒ ${r.error ? '실패' : '됨'}${r.place ? `, 앞 창: ${r.place.app} ${r.place.window}` : ''}${/^\d+\. 실패.*$/m.exec(r.text)?.[0] ? ` (${/^\d+\. 실패.*$/m.exec(r.text)![0]})` : ''}`)
     if (r.place?.app) work.setFront(r.place.app)
     if (!r.error) {
@@ -223,6 +251,12 @@ export const makeMacServer = () => createSdkMcpServer({
           return stuck ? '적었다. 막힌 것은 감독이 살펴본다. 답을 마치면 감독의 말이 온다.' : '적었다. 이번 차례를 마쳤으면 답을 마친다. 다음 차례는 앱이 시킨다.'
         })
       },
+    ),
+    tool(
+      'outgoing',
+      '이 맥 밖으로 나간 것의 기록을 본다: 연 주소, 검색어, 읽은 웹페이지, 승인받아 보낸 것. 사용자가 무엇이 밖으로 나갔는지 물을 때 쓴다.',
+      { days: z.number().int().min(1).max(30).default(1).describe('오늘부터 며칠 치를 볼지') },
+      async ({ days }) => local(() => outgoing.text(days) || '그동안 밖으로 나간 것이 없다.'),
     ),
     tool(
       'watch_me',

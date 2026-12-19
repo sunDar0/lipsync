@@ -1,3 +1,4 @@
+import * as outgoing from './outgoing.ts'
 import type { HookCallbackMatcher } from '@anthropic-ai/claude-agent-sdk'
 import * as advisor from './advisor.ts'
 import * as notes from './notes.ts'
@@ -83,11 +84,15 @@ export function wentUnseen(): boolean {
 }
 
 /** 감독이 되돌려 보냈을 때 부를 일. */
+/** 지금 하는 일을 시킨 말. */
+export const saidText = () => said
+
 export const whenReturned = (f: () => void) => void (onReturn = f)
 
 /** 새 말이 들어왔다. repeating 은 앱이 시킨 계속하는 일의 다음 차례. */
 export function begin(text: string, front: string, isRepeat: boolean) {
   said = text
+  if (!isRepeat) outgoing.during(text)
   if (front) app = front
   advisor.setFront(app)
   repeating = isRepeat

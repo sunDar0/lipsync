@@ -57,7 +57,9 @@ final class Brain {
         guard let script, fm.fileExists(atPath: script.path) else { throw Failure("두뇌 모듈을 찾지 못했습니다.") }
         let home = Self.home
         let work = home.appending(path: "work")
+        // 노트, 기록, 일정이 모이는 곳은 본인만 읽는다.
         try fm.createDirectory(at: work, withIntermediateDirectories: true)
+        for dir in [home, work, home.appending(path: "claude")] { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path) }
 
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
