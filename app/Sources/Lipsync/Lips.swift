@@ -132,6 +132,8 @@ struct PhotoLips: View, Animatable {
 
     static let pink = Color(red: 1.0, green: 0.30, blue: 0.70)
     /// 보랏빛이 퍼지는 넓이. 점검할 때는 LIPSYNC_GLOW 로 키워서 빛이 어디서 잘리는지 본다.
+    /// 아래 그림자의 진하기. 점검할 때는 LIPSYNC_FLOAT 로 바꿔 본다.
+    static let float = ProcessInfo.processInfo.environment["LIPSYNC_FLOAT"].flatMap(Double.init) ?? 0.32
     static let spread = ProcessInfo.processInfo.environment["LIPSYNC_GLOW"].flatMap(Double.init).map { CGFloat($0) } ?? 4.5
     /// 그림에서 두 입술이 맞닿는 골의 높이. 입꼬리부터 틈까지 이 높이로 이어진다.
     private static let seam: CGFloat = 281.0 / 574.0
@@ -164,6 +166,30 @@ struct PhotoLips: View, Animatable {
             let box = CGRect(x: 0, y: top, width: size.width, height: h)
             let cut = top + h * Self.seam
             let strips = max(16, Int(size.width / 1.5))
+            /// 휘어 그린 입술 한 장.
+            func paint(_ base: GraphicsContext) {
+                var ctx = base
+                ctx.translateBy(x: m, y: m)
+                for i in 0..<strips {
+                    let x0 = size.width * CGFloat(i) / CGFloat(strips), x1 = size.width * CGFloat(i + 1) / CGFloat(strips)
+                    // 입꼬리는 그대로 두고 가운데로 갈수록 많이 움직인다. 그림을 자르지 않고 휘는 셈이다.
+                    let mid = (CGFloat(i) + 0.5) / CGFloat(strips)
+                    let bend: CGFloat = pow(max(sin(CGFloat.pi * mid), 0), 1.6)
+                    // 주로 윗입술이 올라간다. 아랫입술이 많이 내려가면 바로 밑 알약의 글자를 가린다.
+                    for (dy, part) in [(-o * h * 0.24 * bend, CGRect(x: x0, y: -size.height, width: x1 - x0 + 0.6, height: cut + size.height)),
+                                       (o * h * 0.08 * bend, CGRect(x: x0, y: cut, width: x1 - x0 + 0.6, height: size.height * 2))] {
+                        var c = ctx
+                        c.translateBy(x: 0, y: dy)
+                        c.clip(to: Path(part))
+                        c.draw(img, in: box)
+                    }
+                }
+            }
+            // 아래에 옅은 그림자를 깔아 화면에서 살짝 떠 보이게 한다. 빛과 섞이지 않게 따로 먼저 그린다.
+            whole.drawLayer { under in
+                under.addFilter(.shadow(color: .black.opacity(Self.float), radius: 4, x: 0, y: 5, options: .shadowOnly))
+                under.drawLayer { paint($0) }
+            }
             whole.drawLayer { lit in
                 // 꺼져 있을 때도 옅은 빛을 남긴다. 빛이 아예 없으면 밋밋하다.
                 lit.addFilter(.shadow(color: PhotoLips.pink.opacity(self.lit ? 0.75 * glow : 0), radius: 3))
@@ -171,23 +197,7 @@ struct PhotoLips: View, Animatable {
                 lit.addFilter(.shadow(color: Color(red: 0.55, green: 0.30, blue: 1.0).opacity(self.lit ? 0.42 * glow : 0.22), radius: Self.spread))
                 // 띠마다 흐리게 하면 띠가 겹친 곳이 세로줄로 보인다. 다 그린 한 장을 통째로 흐리게 한다.
                 if !self.lit { lit.opacity = 0.55 }
-                lit.drawLayer { ctx in
-                    ctx.translateBy(x: m, y: m)
-                    for i in 0..<strips {
-                        let x0 = size.width * CGFloat(i) / CGFloat(strips), x1 = size.width * CGFloat(i + 1) / CGFloat(strips)
-                        // 입꼬리는 그대로 두고 가운데로 갈수록 많이 움직인다. 그림을 자르지 않고 휘는 셈이다.
-                        let mid = (CGFloat(i) + 0.5) / CGFloat(strips)
-                        let bend: CGFloat = pow(max(sin(CGFloat.pi * mid), 0), 1.6)
-                        // 주로 윗입술이 올라간다. 아랫입술이 많이 내려가면 바로 밑 알약의 글자를 가린다.
-                        for (dy, part) in [(-o * h * 0.24 * bend, CGRect(x: x0, y: -size.height, width: x1 - x0 + 0.6, height: cut + size.height)),
-                                           (o * h * 0.08 * bend, CGRect(x: x0, y: cut, width: x1 - x0 + 0.6, height: size.height * 2))] {
-                            var c = ctx
-                            c.translateBy(x: 0, y: dy)
-                            c.clip(to: Path(part))
-                            c.draw(img, in: box)
-                        }
-                    }
-                }
+                lit.drawLayer { paint($0) }
             }
         }
         // 꺼져 있으면 색을 뺀다. 빛은 그림판 안에 있으므로 여기서 잘리지 않는다.

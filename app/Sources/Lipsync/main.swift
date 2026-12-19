@@ -343,6 +343,41 @@ if let path = value("--transcribe") {
             await shot("pressed-listening")
             exit(0)
         }
+        // --answer <위에서부터의 거리>: 승인 카드를 띄워 그림으로 남기고, 취소와 승인 단추를 실제로 눌러 어느 쪽이 눌렸는지 본다.
+        if let i = CommandLine.arguments.firstIndex(of: "--answer") {
+            let down = CommandLine.arguments.indices.contains(i + 1) ? Double(CommandLine.arguments[i + 1]) ?? 0 : 0
+            m.mode = .working; m.hearing = true; m.task = "메일 보내 줘"
+            var got: [String] = []
+            m.onAnswer = { got.append($0 ? "승인" : "취소") }
+            m.favorsApprove = CommandLine.arguments.contains("--asked")
+            m.question = "Mail 에서 \"보내기\" 를 누릅니다."
+            try? await Task.sleep(for: .seconds(1))
+            let t = Process()
+            t.executableURL = URL(filePath: "/usr/sbin/screencapture")
+            t.arguments = ["-x", "-R", "\(Int(f.minX)),\(Int(h - f.maxY)),\(Int(f.width)),200", "\(dir)/answer-\(m.favorsApprove ? "asked" : "unasked").png"]
+            try? t.run(); t.waitUntilExit()
+            let s = panel.solid
+            print("내용 \(s), 창 위 끝 \(h - f.maxY)")
+            guard down > 0 else { exit(0) }
+            let was = CGEvent(source: nil)?.location ?? .zero
+            let src = CGEventSource(stateID: .hidSystemState)
+            for (name, x) in [("취소 자리", s.midX - 130), ("가운데 글", s.midX), ("승인 자리", s.midX + 130)] {
+                let p = CGPoint(x: x, y: h - f.maxY + down)
+                CGWarpMouseCursorPosition(p)
+                try? await Task.sleep(for: .seconds(0.4))
+                let before = got.count
+                for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+                    let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: p, mouseButton: .left)
+                    if type != .mouseMoved { e?.setIntegerValueField(.mouseEventClickState, value: 1) }
+                    e?.post(tap: .cghidEventTap)
+                    try? await Task.sleep(for: .seconds(0.15))
+                }
+                try? await Task.sleep(for: .seconds(0.3))
+                print("\(name): \(got.count > before ? got.last! : "아무 일 없음")")
+            }
+            CGWarpMouseCursorPosition(was)
+            exit(0)
+        }
         // --typing: 글로 시키는 칸을 열고 닫는 길을 하나씩 해 본다. Esc, 취소 단추, 말로 시킴(앱이 부르는 것과 같은 호출).
         if CommandLine.arguments.contains("--typing") {
             m.mode = .listening; m.hearing = true

@@ -20,6 +20,8 @@ final class PanelModel: ObservableObject {
     /// 마이크가 켜져 있다. 작업 중에도 계속 듣는다.
     @Published var hearing = false
     @Published var question: String?
+    /// 승인 창에서 승인을 앞세울지. 사용자가 바로 그 일을 시켰을 때만 그렇고, 아니면 안전한 쪽인 취소를 앞세운다.
+    @Published var favorsApprove = false
     @Published var draft = ""
     @Published var typing = false
     /// 지금 그려진 내용의 크기. 창은 이보다 크고, 나머지는 비어 있어 눌리지 않는다.
@@ -167,11 +169,18 @@ struct PanelView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     if let q = model.question {
                         Text("실행할까요? \(q)").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).fixedSize(horizontal: false, vertical: true)
-                        HStack {
-                            Button("승인") { model.onAnswer(true) }.buttonStyle(.borderedProminent).tint(LineLips.colors[1])
-                            Button("취소") { model.onAnswer(false) }
-                            Text("\"승인\" 또는 \"취소\"라고 말해도 됩니다").font(.caption).foregroundStyle(.white.opacity(0.6))
+                        // 두 단추가 같은 모양으로 붙어 있으면 잘못 누르기 쉽다. 양 끝으로 떼어 놓고, 눌러도 되는 쪽 하나만 채워서 앞세운다.
+                        // 자리는 바꾸지 않는다: 취소는 늘 왼쪽, 승인은 늘 오른쪽. 시스템 단추는 글쇠를 받지 않는 이 창에서 둘 다 회색으로 보여 직접 그린다.
+                        HStack(spacing: 8) {
+                            Button { model.onAnswer(false) } label: { AnswerLabel(text: "취소", icon: "xmark", lead: !model.favorsApprove, colors: [.white, .white]) }
+                                .buttonStyle(.plain)
+                            Text("말로 해도 됩니다").font(.caption).foregroundStyle(.white.opacity(0.55)).frame(maxWidth: .infinity)
+                            Button { model.onAnswer(true) } label: {
+                                AnswerLabel(text: "승인", icon: "checkmark", lead: model.favorsApprove, colors: [PhotoLips.pink, Color(red: 0.55, green: 0.30, blue: 1.0)])
+                            }
+                            .buttonStyle(.plain)
                         }
+                        .padding(.top, 2)
                     }
                     if model.todos.count > 1 {
                         ForEach(model.todos.suffix(5).indices, id: \.self) { i in
@@ -188,7 +197,9 @@ struct PanelView: View {
                     }
                 }
                 .padding(12).frame(width: 340, alignment: .leading)
-                .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 14))
+                // 읽고 정해야 하는 글이라 알약보다 조금 진하게 둔다.
+                .background(.black.opacity(PillLook.alpha + 0.08), in: RoundedRectangle(cornerRadius: 14))
+                .background { if PillLook.blur { BehindBlur().clipShape(RoundedRectangle(cornerRadius: 14)) } }
             }
         }
         .animation(.easeInOut(duration: 0.2), value: line)
@@ -221,9 +232,46 @@ private extension View {
             .padding(.leading, 14).padding(.trailing, button ? 6 : 14).padding(.vertical, 5)
             .frame(minHeight: 30)
             .background(tone.wash, in: Capsule())
-            .background(.black.opacity(0.78), in: Capsule())
+            .background(.black.opacity(PillLook.alpha), in: Capsule())
+            .background { if PillLook.blur { BehindBlur().clipShape(Capsule()) } }
             .overlay(Capsule().strokeBorder(tone.edge))
             .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
+    }
+}
+
+/// 알약 바탕의 진하기. 점검할 때는 LIPSYNC_PILL_ALPHA, LIPSYNC_PILL_BLUR 로 바꿔 본다.
+enum PillLook {
+    /// 뒤 화면을 흐리게 비추므로 조금 옅어도 뒤의 글자와 섞이지 않는다. 더 옅게 하면 밝은 화면 위에서 검정과 회색 상태가 잘 갈리지 않는다.
+    static let alpha = ProcessInfo.processInfo.environment["LIPSYNC_PILL_ALPHA"].flatMap(Double.init) ?? 0.62
+    static let blur = ProcessInfo.processInfo.environment["LIPSYNC_PILL_BLUR"] != "0"
+}
+
+/// 창 뒤의 화면을 흐리게 비춘다. 바탕을 옅게 해도 뒤의 글자와 섞이지 않는다.
+struct BehindBlur: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let v = NSVisualEffectView()
+        v.material = .hudWindow
+        v.blendingMode = .behindWindow
+        v.state = .active
+        return v
+    }
+    func updateNSView(_ v: NSVisualEffectView, context: Context) {}
+}
+
+/// 승인 창의 단추 하나. 앞세우는 쪽은 채우고, 다른 쪽은 테두리만 둔다.
+struct AnswerLabel: View {
+    let text: String, icon: String
+    let lead: Bool
+    let colors: [Color]
+
+    var body: some View {
+        // 흰 바탕으로 채운 취소에는 검은 글자를 쓴다.
+        let ink: Color = !lead ? .white.opacity(0.85) : colors.first == .white ? .black : .white
+        Label(text, systemImage: icon).font(.system(size: 12, weight: lead ? .bold : .medium)).foregroundStyle(ink)
+            .padding(.horizontal, 12).frame(height: 26)
+            .background(LinearGradient(colors: lead ? colors : [.white.opacity(0.08), .white.opacity(0.08)], startPoint: .leading, endPoint: .trailing), in: Capsule())
+            .overlay(Capsule().strokeBorder(.white.opacity(lead ? 0 : 0.3)))
+            .contentShape(Capsule())
     }
 }
 
@@ -497,7 +545,9 @@ struct AnswerView: View {
             .frame(maxWidth: 360, alignment: .leading).fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 14).padding(.vertical, 10)
             .frame(minWidth: 30, minHeight: 36)
-            .background(.black.opacity(0.88), in: RoundedRectangle(cornerRadius: 16))
+            // 긴 글을 읽는 곳이라 가장 진하게 둔다.
+            .background(.black.opacity(PillLook.alpha + 0.12), in: RoundedRectangle(cornerRadius: 16))
+            .background { if PillLook.blur { BehindBlur().clipShape(RoundedRectangle(cornerRadius: 16)) } }
             .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.14)))
             .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
             .padding(10)

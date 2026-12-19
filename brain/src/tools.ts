@@ -61,7 +61,8 @@ function netted(args: unknown): { args: unknown; hosts: string[] } {
   const a = args as { steps?: Step[]; risky?: string }
   const caught = (a.steps ?? []).filter((s) => s.action === 'open_url' && s.url).map((s) => outgoing.carries(s.url!, work.saidText())).filter((c) => c !== null)
   if (!caught.length) return { args, hosts: [] }
-  return { args: { ...a, risky: [a.risky, ...caught.map((c) => c.why)].filter(Boolean).join(' / ') }, hosts: caught.map((c) => c.host) }
+  // 모델이 적지 않은 위험을 앱이 잡아낸 것이니 사용자가 시킨 일로 치지 않는다.
+  return { args: { ...a, asked: false, risky: [a.risky, ...caught.map((c) => c.why)].filter(Boolean).join(' / ') }, hosts: caught.map((c) => c.host) }
 }
 
 async function forward(name: AppTool, raw: unknown) {
@@ -128,6 +129,7 @@ export const makeMacServer = () => createSdkMcpServer({
       {
         steps: z.array(step).min(1).max(20),
         risky: z.string().max(120).describe('이 조작이 되돌릴 수 없는 일을 하면 무엇이 일어나는지 한국어로 한 줄: 다른 사람에게 보내기나 게시, 지우기, 값 치르기, 모아 둔 것(돈, 재화, 아이템, 횟수)을 써서 없애기. 앱이 실행 전에 사용자에게 승인을 받는다. 그런 일이 없거나, 사용자가 이번 일에서 그 범위를 이미 허락했으면 빈 글'),
+        asked: z.boolean().optional().describe('risky 를 적었을 때만 쓴다. 사용자가 이번에 바로 이 일을 하라고 시켰으면 true(예: "이 메일 보내 줘"라는 말에 보내기). 다른 일을 하다가 하게 된 것이거나, 시킨 범위에 드는지 확실하지 않으면 false. 승인 창에서 승인과 취소 가운데 어느 쪽을 앞세울지에만 쓰이고, 승인은 그대로 받는다'),
         why: z.string().max(120).optional().describe('이 조작으로 무엇을 이루려는지 한 줄. 뻔한 조작이면 비운다. 감독이 당신의 뜻을 알 수 있게 한다'),
         seen: z.array(z.string().max(80)).max(8).optional().describe('계획에 없는데 화면에서 새로 본 할 것, 또는 계획이 화면과 어긋난 것. 계획 담당에게 넘어간다. 없으면 비운다'),
         expect: z.string().max(120).optional().describe('처음 해 보거나 효과를 확실히 모르는 조작일 때: 무엇이 어떻게 바뀔 것으로 보는지. 결과가 오면 이것과 견준다'),

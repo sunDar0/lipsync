@@ -88,6 +88,12 @@ enum Guard {
         return nil
     }
 
+    /// 값을 치르는 일로 보이는지. 승인 창에서 취소를 앞세우는 데만 쓴다: 사용자가 시킨 일이어도 돈은 한 번 더 조심한다.
+    static func pays(_ what: String) -> Bool {
+        price.firstMatch(in: what, range: NSRange(what.startIndex..., in: what)) != nil
+            || what.range(of: "결제|구매|구입|충전|purchase|buy|pay|checkout", options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
     static func text(_ text: String, bundle: String) -> String? {
         text.contains(where: \.isNewline) && isTerminal(bundle) ? "터미널 명령 실행" : nil
     }

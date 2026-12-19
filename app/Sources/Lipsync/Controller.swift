@@ -266,7 +266,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.screensChanged() }
         }
-        op.approve = { [weak self] what in await self?.ask(what) ?? false }
+        op.approve = { [weak self] what, asked in await self?.ask(what, asked: asked) ?? false }
         op.clearWay = { [weak self] p in self?.panel.avoid(p) }
         op.onPoint = { [weak self] p in
             self?.ring.show(at: p)
@@ -662,7 +662,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     if inUse() || d.late > 300 {
                         let late = d.late > 300 ? " \(Int(d.late / 60))분 늦었습니다." : ""
                         if !busy, answer == nil {
-                            if await ask("일정 시간입니다.\(late) \(d.what)") { waitsForUser = false }
+                            // 사용자가 잡아 둔 일정이다. 시작하는 쪽을 앞세운다.
+                            if await ask("일정 시간입니다.\(late) \(d.what)", asked: true) { waitsForUser = false }
                         } else {
                             announce("급한 일정 시간입니다.\(late) \(d.what). 하던 일이 끝나면 시작합니다.")
                             waitsForUser = false
@@ -706,7 +707,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - 승인
 
-    private func ask(_ what: String) async -> Bool {
+    private func ask(_ what: String, asked: Bool) async -> Bool {
         // 일정으로 시작한 일이면 사용자가 자리에 없을 수 있다. 일정을 걸 때 미리 허락한 범위 안인지 감독이 먼저 본다.
         if let allowed = running?.allowed, !allowed.isEmpty, permit == nil {
             let ok = await withCheckedContinuation { c in
@@ -720,10 +721,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // 점검 실행: 승인하되, 환경 변수에 적은 낱말이 든 요청은 거절한다.
             let denied = ProcessInfo.processInfo.environment["LIPSYNC_PROBE_DENY"].map { what.range(of: $0, options: .regularExpression) != nil } ?? false
             let ok = probe.approve && !denied
-            probe.log("승인 요청: \(what) -> \(ok ? "승인" : "거절")")
+            probe.log("승인 요청(\(asked ? "승인을 앞세움: 사용자가 시킨 일" : "취소를 앞세움")): \(what) -> \(ok ? "승인" : "거절")")
             return ok
         }
         reply(false)
+        model.favorsApprove = asked
         model.question = what
         if speaks { speaker.say("\(what), 실행할까요?") }
         let timeout = Task {

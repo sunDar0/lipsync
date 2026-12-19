@@ -9,7 +9,10 @@ final class Operator {
     let hands = Hands()
     let elements = Elements()
     /// 승인 창을 띄우고 답을 기다린다.
-    var approve: (String) async -> Bool = { _ in false }
+    /// 승인을 받는다. 둘째 값은 사용자가 바로 이 일을 시켰다고 비서가 알린 것인지: 승인 창에서 어느 단추를 앞세울지에 쓴다.
+    var approve: (String, Bool) async -> Bool = { _, _ in false }
+    /// 이번 조작 묶음에서 비서가 되돌릴 수 없다고 적은 일을 사용자가 직접 시켰는지.
+    private var askedByUser = false
     /// 우리 상태 바가 그 점을 가리면 비켜 준다.
     var clearWay: (CGPoint) -> Void = { _ in }
     /// 점검 실행에서 단계별 시간을 남긴다.
@@ -625,6 +628,7 @@ final class Operator {
         var steps = (plain(args["steps"] ?? []) as? [[String: Any]]) ?? []
         let voice = voiceCount
         actVoice = voice
+        askedByUser = args["asked"] as? Bool ?? false
         let before = frontWindow()?.id
         // 조작과 조작 사이에 사용자가 다른 창으로 옮겨 갔으면, 비서의 창은 지난번에 쓰던 창이다.
         var mine = hands.lastUserPress > seenAt ? (myWindow ?? before) : before
@@ -639,7 +643,7 @@ final class Operator {
         var failed = false
         // 모델이 되돌릴 수 없다고 적은 묶음은 하나도 실행하기 전에 승인을 받는다.
         if let risk = (args["risky"] as? String).flatMap({ $0.isEmpty ? nil : $0 }) {
-            do { try await confirm(risk); cleared = true } catch let e as Failure {
+            do { try await confirm(risk, said: true); cleared = true } catch let e as Failure {
                 log.append("실행하지 않음: \(e.localizedDescription)")
                 failed = true
                 steps = []
@@ -935,7 +939,7 @@ final class Operator {
             let names = (under?.names ?? []) + writtenNear(s) + [label, s["name"] as? String ?? ""].filter { !$0.isEmpty }
             try refuse(Guard.forbidden(click: names, bundle: bundle(of: under?.pid) ?? front?.bundleIdentifier ?? ""))
             if let risk = declared ?? (right ? nil : Guard.click(names: names, bundle: front?.bundleIdentifier ?? "")) {
-                try await confirm(risk)
+                try await confirm(risk, said: declared != nil)
                 // 승인을 기다리는 사이 화면이 바뀌었을 수 있다.
                 p = try await locate(s).point
             }
@@ -957,7 +961,7 @@ final class Operator {
             guard item.enabled else { throw Failure("'\(item.path)' 메뉴는 지금 쓸 수 없습니다.") }
             try refuse(Guard.forbidden(click: [item.path.components(separatedBy: " > ").last ?? ""], bundle: app.bundleIdentifier ?? ""))
             if let risk = declared ?? Guard.click(names: [item.path.components(separatedBy: " > ").last ?? ""], bundle: app.bundleIdentifier ?? "") {
-                try await confirm(risk)
+                try await confirm(risk, said: declared != nil)
             }
             if !dryRun { try await ready(); try await elements.press(item) }
             return "menu \(item.path)"
@@ -966,7 +970,7 @@ final class Operator {
             let bundle = front?.bundleIdentifier ?? ""
             if await elements.focusIsSecure() { throw Failure("비밀번호 입력란입니다. 사용자가 직접 입력해야 합니다.") }
             try refuse(Guard.forbidden(text: text, bundle: bundle))
-            if let risk = declared ?? Guard.text(text, bundle: bundle) { try await confirm(risk) }
+            if let risk = declared ?? Guard.text(text, bundle: bundle) { try await confirm(risk, said: declared != nil) }
             if !dryRun {
                 try await ready()
                 try await hands.type(text, softBreaks: Guard.isMessenger(bundle), check: guardInput)
@@ -975,7 +979,7 @@ final class Operator {
         case "key":
             let combo = Hands.parse(s["keys"] as? String ?? "")
             try refuse(Guard.forbidden(key: Set(combo), bundle: front?.bundleIdentifier ?? ""))
-            if let risk = declared ?? Guard.key(Set(combo), bundle: front?.bundleIdentifier ?? "") { try await confirm(risk) }
+            if let risk = declared ?? Guard.key(Set(combo), bundle: front?.bundleIdentifier ?? "") { try await confirm(risk, said: declared != nil) }
             if !dryRun { try await ready(); try await hands.press(combo) }
             return "key \(combo.joined(separator: "+"))"
         case "scroll":
@@ -993,7 +997,7 @@ final class Operator {
             if !dryRun { try await ready(); try await hands.scroll(at: p, dx: dx, dy: dy) }
             return "scroll \(d)"
         case "drag":
-            if let declared { try await confirm(declared) }
+            if let declared { try await confirm(declared, said: true) }
             let a = try await locate(s, strict: false).point
             guard let x = number(s["to_x"]), let y = number(s["to_y"]) else { throw Failure("drag 에 to_x, to_y 가 없습니다.") }
             let b = try screenPoint(x, y)
@@ -1058,9 +1062,10 @@ final class Operator {
         return combo.contains("cmd") && combo.contains("w")
     }
 
-    private func confirm(_ what: String) async throws {
+    /// said: 비서가 스스로 되돌릴 수 없다고 적은 일이다. 앱의 규칙이 잡아낸 것은 사용자가 시킨 일로 치지 않는다.
+    private func confirm(_ what: String, said: Bool) async throws {
         if cleared { return }
-        guard await approve(what) else { throw Failure("사용자가 승인하지 않았습니다: \(what). 다시 시도하지 않는다.") }
+        guard await approve(what, said && askedByUser && !Guard.pays(what)) else { throw Failure("사용자가 승인하지 않았습니다: \(what). 다시 시도하지 않는다.") }
         approved.append(what)
         try Task.checkCancellation()
     }
