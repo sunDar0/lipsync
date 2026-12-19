@@ -38,6 +38,8 @@ final class Operator {
     private var cleared = false
     /// 이번 묶음에서 사용자가 승인한 것. 결과에 적어 두뇌가 밖으로 나간 것으로 남기게 한다.
     private var approved: [String] = []
+    /// 방금 사용자가 승인한, 비서가 스스로 알린 일. 같은 일의 확인 단계에서 다시 묻지 않는 데 쓴다.
+    private var lastApproval: (what: String, at: Date)?
     /// 비서가 마지막으로 조작한 창.
     private var myWindow: Int?
     /// 비서가 마지막으로 화면을 조작한 때.
@@ -1065,8 +1067,15 @@ final class Operator {
     /// said: 비서가 스스로 되돌릴 수 없다고 적은 일이다. 앱의 규칙이 잡아낸 것은 사용자가 시킨 일로 치지 않는다.
     private func confirm(_ what: String, said: Bool) async throws {
         if cleared { return }
+        // 고르기와 확인 단추, 여러 번에 나눠 하는 한 묶음처럼 조작 여러 번에 걸쳐 끝나는 일은, 비서가 승인받은 글을 그대로 다시 적으면 한 번만 묻는다.
+        // 마지막으로 그 글을 쓴 때부터 잰다. 오래 끊겼다가 다시 하는 일은 다시 묻는다.
+        if said, let last = lastApproval, last.what == what, Date().timeIntervalSince(last.at) < 180 {
+            lastApproval = (what, Date())
+            return
+        }
         guard await approve(what, said && askedByUser && !Guard.pays(what)) else { throw Failure("사용자가 승인하지 않았습니다: \(what). 다시 시도하지 않는다.") }
         approved.append(what)
+        if said { lastApproval = (what, Date()) }
         try Task.checkCancellation()
     }
 

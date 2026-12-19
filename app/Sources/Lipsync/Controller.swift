@@ -20,6 +20,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var probeTimeUp = false
     /// 사용자가 정지 단추나 Esc 두 번으로 전부 멈췄다. 다시 시킬 때까지 앱이 스스로 이어 가지 않는다.
     private var stoppedByUser = false
+    /// 지금 차례를 사용자가 아니라 앱이 스스로 시켰는지.
+    private var appAsked = false
     /// 점검 실행: 정지 뒤에 스스로 다시 시작한 횟수.
     private var resumedAfterStop = 0
     /// 때가 됐지만 아직 시작하지 않은 일정. 사용자가 쓰는 중이거나 비서가 다른 일을 하는 중이라 기다린다.
@@ -128,7 +130,15 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     try? await Task.sleep(for: .seconds(after))
                     probe.log("정지 요청")
                     probeTimeUp = true
+                    let resting = !busy
                     stopAll()
+                    // 쉬는 틈에 정지하면 끝나는 차례가 없어 점검이 끝나지 않는다. 여기서 지켜보고 끝낸다.
+                    if resting {
+                        let linger = ProcessInfo.processInfo.environment["LIPSYNC_PROBE_LINGER"].flatMap(Double.init) ?? 0
+                        probe.log("쉬는 틈에 정지함. \(Int(linger))초 동안 지켜봄")
+                        try? await Task.sleep(for: .seconds(linger))
+                        probe.finish("정지 뒤 스스로 다시 시작한 횟수 \(resumedAfterStop). 남은 목록: " + model.todos.map { "\($0.state)=\($0.what.prefix(30))" }.joined(separator: " | "), failed: resumedAfterStop > 0)
+                    }
                 }
             }
             watchEscape()
@@ -411,7 +421,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         model.step = ""
         lastError = ""
         let fresh = !busy
-        setBusy(true)
+        // 앱이 스스로 이어 시키는 차례는 방금 나온 답을 지우지 않는다. 답이 뜬 직후에 이어 시키면 읽기도 전에 사라진다.
+        appAsked = fromApp
+        setBusy(true, clearsReply: !fromApp)
         Task {
             do {
                 let o = try await op.prepared()
@@ -472,7 +484,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let probe else { return }
             probe.log("두뇌 준비됨")
             if let audio = probe.audio { play(audio, probe) } else { utterance(probe.text) }
-        case .busy: setBusy(true)
+        case .busy: setBusy(true, clearsReply: !appAsked)
         case .halted: stopping = false
         case .judged(let ok, let text):
             probe?.log("감독의 승인 판단: \(ok.map { $0 ? "승인" : "거절" } ?? "모름")")
@@ -541,6 +553,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if !Task.isCancelled, !busy, answer == nil { askClaude(text, fromApp: true) }
             }
         case .step(let text):
+            // 정지한 뒤에도 계획과 노트를 맡은 쪽이 하던 것을 마치며 글을 보낸다. 알약에 다시 띄우지 않는다.
+            if stoppedByUser {
+                probe?.log("  (정지 뒤라 띄우지 않음) \(text)")
+                break
+            }
             model.step = text
             probe?.log("  \(text)")
         case .call(let id, let name, let args): perform(id, name, args)
@@ -745,14 +762,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - 상태
 
-    private func setBusy(_ on: Bool) {
+    private func setBusy(_ on: Bool, clearsReply: Bool = true) {
         busy = on
         if !on {
             panel.home()
             (model.task, asked) = ("", "")
         }
         // 새 일을 시작하면 앞선 답의 말풍선은 치운다. 누를 자리를 가리지 않게 한다.
-        if on { model.reply = "" }
+        if on, clearsReply { model.reply = "" }
         refresh(speaking: false)
     }
 

@@ -14,6 +14,13 @@ interface Note { app: string; items: { kind: Kind; text: string }[] }
 
 const folder = join(process.env.LIPSYNC_GUIDES || join(homedir(), 'Library/Application Support/Lipsync/guides'), 'programs')
 const MAX_ITEMS = 80
+/** 노트는 일을 시작할 때마다 통째로 읽히므로 줄 수만이 아니라 글 전체의 길이도 묶는다. */
+const MAX_CHARS = 8000
+const DATED = /\d{1,2}월\s?\d{1,2}일|\d{4}-\d{1,2}-\d{1,2}/
+
+/** 종류마다 무엇을 적는지. 노트에 적는 도구들이 함께 쓴다. */
+export const KIND_HELP = "'무엇인가'는 이 프로그램이 무엇을 하는 것이고 어떤 부류이며 그런 것을 잘 쓰는 사람은 보통 무엇을 하는지. '돌아가는 방식'은 프로그램 전체의 얼개(얻는 곳, 쓰는 곳, 다시 차는 것과 주기, 목적에 이어지는 길). '표시'는 이 프로그램이 화면에서 스스로 알려 주는 것(점, 숫자 딱지, 빛남, 색)이 무엇을 뜻하는지. 단추 쓰는 법은 '방법'. '사용자 뜻'은 사용자가 말로 밝힌 바람과 그 까닭을 날짜 없이 한두 줄로 적고, 같은 뜻의 줄이 있으면 remove 로 지우고 합친다. 짐작은 적지 않는다. 승인이나 거절 한 번은 그 일에만 해당하니 적지 않는다. '한 때'는 화면에 표시가 없어 알 수 없는 되풀이되는 일만, 마지막으로 한 날짜와 시각을 적고 다시 했으면 옛 줄을 remove 로 지운다"
+export const TEXT_HELP = "다음에 와도 그대로일 한 가지 사실. 짐작이면 짐작이라고 적는다. 좌표와 개인 정보는 적지 않는다. 지금 가진 양, 남은 횟수, 지금 단계, 오늘 한 일처럼 다음에 오면 달라져 있을 것은 적지 않는다. 그런 것은 화면에서 다시 읽고, 이어 갈 일이면 keep 의 progress 에 남긴다. 날짜는 '한 때'에만 적는다"
 
 const key = (s: string) => s.normalize('NFC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
 const line = (s: string) => s.replace(/\s+/g, ' ').trim()
@@ -71,15 +78,20 @@ export function learn(app: string, add: { kind: Kind; text: string }[], remove: 
   for (const i of fresh) {
     const leak = PRIVATE.find(([pattern]) => pattern.test(i.text))
     if (leak) throw new Error(`${leak[1]}(으)로 보이는 내용이 있어 적지 않았다. 빼고 다시 적는다.`)
+    if (i.kind !== '한 때' && DATED.test(i.text)) throw new Error(`날짜가 든 줄은 '한 때'에만 적는다: "${i.text.slice(0, 60)}". 그날의 양과 진행은 다음에 오면 달라지므로 노트에 적지 않는다. 날짜와 그날의 값을 빼고 언제나 맞는 사실만 남겨 다시 적는다.`)
   }
   const items = n.items.filter((_, at) => !remove.includes(at + 1))
   for (const i of fresh) if (!items.some((o) => key(o.text) === key(i.text))) items.push(i)
   if (items.length > MAX_ITEMS) throw new Error(`노트는 ${MAX_ITEMS}줄까지다. 겹치거나 틀린 줄을 remove 로 지우고 합쳐서 적는다.\n${numbered(n)}`)
+  const size = items.reduce((sum, i) => sum + i.text.length, 0)
+  const before = n.items.reduce((sum, i) => sum + i.text.length, 0)
+  // 이미 넘친 노트는 줄어드는 고침이면 받는다. 한 번에 다 줄이지 못해도 나아지게 한다.
+  if (size > MAX_CHARS && size >= before) throw new Error(`노트는 모두 ${MAX_CHARS}자까지인데 ${size}자가 된다. 겹치는 줄, 그날에만 맞던 값, 이제 뻔한 것을 remove 로 지우고 짧게 합쳐서 적는다.\n${numbered(n)}`)
   // 줄 번호는 어디서나 같아야 하므로, 무엇인가부터 종류 차례대로 늘어놓은 것을 그대로 저장한다.
   const next = { app: n.app, items: KINDS.flatMap((k) => items.filter((i) => i.kind === k)) }
   write(next)
   shown.set(key(next.app), numbered(next))
-  return `'${next.app}' 노트를 고쳤다.\n${numbered(next)}`
+  return `'${next.app}' 노트를 고쳤다(${next.items.length}줄, ${size}자. ${MAX_ITEMS}줄 ${MAX_CHARS}자까지).\n${numbered(next)}`
 }
 
 /** 노트가 있는 프로그램의 이름들. */
