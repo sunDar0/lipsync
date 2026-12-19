@@ -54,6 +54,8 @@ final class SettingsModel: ObservableObject {
     struct Skipped: Identifiable { let id: Int, text: String }
 
     @Published var tab = 0
+    /// 길어진 목록을 따로 펼쳐 보는 창. 탭 안에는 스크롤이 생기지 않게 몇 줄만 둔다.
+    @Published var listing: String?
     // Claude
     @Published var connected = false
     @Published var trouble = ""
@@ -99,6 +101,8 @@ final class SettingsModel: ObservableObject {
     /// 앱이 쥐고 있는 상태를 다시 읽어 온다.
     var onReload: () -> Void = {}
     private var monitor: Any?
+    /// 화면만 찍는 점검에서는 키체인을 건드리지 않는다.
+    var readsToken = true
 
     /// 묶음 앱으로 돌 때만 로그인 항목으로 등록할 수 있다.
     var canLogin: Bool { Bundle.main.bundleURL.pathExtension == "app" }
@@ -133,7 +137,7 @@ final class SettingsModel: ObservableObject {
 
     func reload() {
         onReload()
-        connected = TokenStore.load() != nil
+        if readsToken { connected = TokenStore.load() != nil }
         atLogin = canLogin && SMAppService.mainApp.status == .enabled
         for p in OnboardingModel.Permission.allCases { granted[p] = p.granted }
         let fm = FileManager.default
@@ -227,15 +231,93 @@ struct SettingsView: View {
             safety.tabItem { Label("안전과 사생활", systemImage: "lock.shield") }.tag(3)
             memory.tabItem { Label("일과 기억", systemImage: "calendar") }.tag(4)
         }
-        .frame(width: 640, height: 500)
+        .frame(width: 640, height: 700)
+        .scrollDisabled(true)
         .tint(accent)
         .sheet(isPresented: $model.loggingIn) { login }
+        .sheet(isPresented: Binding(get: { model.listing != nil }, set: { if !$0 { model.listing = nil } })) { listing }
     }
 
     private func hint(_ text: String) -> some View {
         Text(text).font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
     private func empty(_ text: String) -> some View { Text(text).foregroundStyle(.secondary) }
+    /// 탭 안에는 두 줄까지만 보이고, 더 있으면 따로 펼쳐 본다.
+    private static let shown = 2
+    @ViewBuilder private func more(_ kind: String, _ count: Int) -> some View {
+        if count > Self.shown { Button("모두 보기 (\(count)개)…") { model.listing = kind } }
+    }
+
+    private func veilRow(_ v: SettingsModel.Veil) -> some View {
+        HStack {
+            Text(v.name + (v.whole ? " 전체" : " 의 창 하나"))
+            Spacer()
+            Button("다시 보이기") { model.onUnveil(v) }
+        }
+    }
+    private func trustRow(_ host: String) -> some View {
+        HStack {
+            Text(host)
+            Spacer()
+            Button("허락 거두기") { model.onUntrust(host); model.reloadSoon() }
+        }
+    }
+    private func sentRow(_ s: SettingsModel.Sent) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("\(s.when)  \(s.kind): \(s.to)").font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
+            if !s.task.isEmpty { Text("시킨 말: \(s.task)").font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1) }
+        }
+    }
+    private func planRow(_ p: SettingsModel.Plan) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(p.what).lineLimit(1)
+                Text(p.when).font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("취소") { model.onUnschedule(p.id); model.reloadSoon() }
+        }
+    }
+    private func noteRow(_ n: URL) -> some View {
+        HStack {
+            Text(n.deletingPathExtension().lastPathComponent)
+            Spacer()
+            Button("열기") { NSWorkspace.shared.open(n) }
+            Button("지우기") { model.trash(n) }
+        }
+    }
+    private func skippedRow(_ s: SettingsModel.Skipped) -> some View {
+        HStack {
+            Text(s.text).lineLimit(1)
+            Spacer()
+            Button("내 목소리예요") { model.onAdopt(s.id); model.reload() }
+        }
+    }
+
+    private var listing: some View {
+        let title = ["veils": "보지 않게 가려 둔 것", "trusted": "묻지 않고 열도록 허락한 사이트", "sent": "밖으로 나간 것", "plans": "잡아 둔 일정",
+                     "notes": "익힌 사용법", "skipped": "다른 목소리라 넘긴 말"][model.listing ?? ""] ?? ""
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(title).font(.headline)
+            List {
+                switch model.listing {
+                case "veils": ForEach(model.veils) { veilRow($0) }
+                case "trusted": ForEach(model.trusted, id: \.self) { trustRow($0) }
+                case "sent": ForEach(model.sent) { sentRow($0) }
+                case "plans": ForEach(model.plans) { planRow($0) }
+                case "notes": ForEach(model.notes, id: \.self) { noteRow($0) }
+                default: ForEach(model.skipped) { skippedRow($0) }
+                }
+            }
+            .frame(width: 560, height: 360)
+            HStack {
+                if model.listing == "sent" { hint("보낸 글의 내용은 남기지 않고, 어디로 얼마나 갔는지만 30일 동안 둡니다. 최근 50개입니다.") }
+                Spacer()
+                Button("닫기") { model.listing = nil }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(18)
+    }
 
     private var general: some View {
         Form {
@@ -346,15 +428,9 @@ struct SettingsView: View {
                 }
             }
             Section("다른 목소리라 넘긴 말") {
-                if model.skipped.isEmpty { empty("없습니다.") }
-                ForEach(model.skipped) { s in
-                    HStack {
-                        Text(s.text).lineLimit(2)
-                        Spacer()
-                        Button("내 목소리예요") { model.onAdopt(s.id); model.reload() }
-                    }
-                }
-                hint("앱이 켜져 있는 동안의 최근 다섯 마디만 보이고, 파일로 남기지 않습니다.")
+                if model.skipped.isEmpty { empty("없습니다. 앱이 켜져 있는 동안의 최근 다섯 마디만 보이고, 파일로 남기지 않습니다.") }
+                ForEach(model.skipped.suffix(Self.shown)) { skippedRow($0) }
+                more("skipped", model.skipped.count)
             }
         }
         .formStyle(.grouped)
@@ -374,33 +450,18 @@ struct SettingsView: View {
             }
             Section("보지 않게 가려 둔 것") {
                 if model.veils.isEmpty { empty("없습니다. \"이 창은 보지 마\"라고 말하면 여기에 생깁니다.") }
-                ForEach(model.veils) { v in
-                    HStack {
-                        Text(v.name + (v.whole ? " 전체" : " 의 창 하나"))
-                        Spacer()
-                        Button("다시 보이기") { model.onUnveil(v) }
-                    }
-                }
+                ForEach(model.veils.prefix(Self.shown)) { veilRow($0) }
+                more("veils", model.veils.count)
             }
             Section("묻지 않고 열도록 허락한 사이트") {
                 if model.trusted.isEmpty { empty("없습니다.") }
-                ForEach(model.trusted, id: \.self) { host in
-                    HStack {
-                        Text(host)
-                        Spacer()
-                        Button("허락 거두기") { model.onUntrust(host); model.reloadSoon() }
-                    }
-                }
+                ForEach(model.trusted.prefix(Self.shown), id: \.self) { trustRow($0) }
+                more("trusted", model.trusted.count)
             }
-            Section("밖으로 나간 것 (최근 50개)") {
-                if model.sent.isEmpty { empty("없습니다.") }
-                ForEach(model.sent) { s in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("\(s.when)  \(s.kind): \(s.to)").font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
-                        if !s.task.isEmpty { Text("시킨 말: \(s.task)").font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1) }
-                    }
+            Section("밖으로 나간 것") {
+                LabeledContent(model.sent.isEmpty ? "최근 기록이 없습니다" : "최근 \(model.sent.count)건") {
+                    Button("보기…") { model.listing = "sent" }.disabled(model.sent.isEmpty)
                 }
-                hint("보낸 글의 내용은 남기지 않고, 어디로 얼마나 갔는지만 30일 동안 둡니다.")
             }
         }
         .formStyle(.grouped)
@@ -410,28 +471,14 @@ struct SettingsView: View {
         Form {
             Section("잡아 둔 일정") {
                 if model.plans.isEmpty { empty("없습니다. \"10분 뒤에 …해 줘\"처럼 말하면 여기에 생깁니다.") }
-                ForEach(model.plans) { p in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(p.what).lineLimit(2)
-                            Text(p.when).font(.system(size: 11)).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Button("취소") { model.onUnschedule(p.id); model.reloadSoon() }
-                    }
-                }
+                ForEach(model.plans.prefix(Self.shown)) { planRow($0) }
+                more("plans", model.plans.count)
             }
             Section("익힌 사용법") {
                 if model.notes.isEmpty { empty("아직 없습니다. 프로그램을 쓰면서 스스로 적어 둡니다.") }
-                ForEach(model.notes, id: \.self) { n in
-                    HStack {
-                        Text(n.deletingPathExtension().lastPathComponent)
-                        Spacer()
-                        Button("열기") { NSWorkspace.shared.open(n) }
-                        Button("지우기") { model.trash(n) }
-                    }
-                }
-                hint("지운 노트는 휴지통으로 갑니다.")
+                ForEach(model.notes.prefix(Self.shown), id: \.self) { noteRow($0) }
+                more("notes", model.notes.count)
+                if !model.notes.isEmpty { hint("지운 노트는 휴지통으로 갑니다.") }
             }
             Section("작업 기록") {
                 HStack {
@@ -453,7 +500,7 @@ final class SettingsWindow: NSWindow {
     let model: SettingsModel
     init(model: SettingsModel) {
         self.model = model
-        super.init(contentRect: .init(x: 0, y: 0, width: 640, height: 500), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        super.init(contentRect: .init(x: 0, y: 0, width: 640, height: 700), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         title = "립싱크 설정"
         isReleasedWhenClosed = false
         contentView = NSHostingView(rootView: SettingsView(model: model))

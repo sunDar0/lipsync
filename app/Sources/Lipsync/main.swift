@@ -77,6 +77,7 @@ if let path = value("--transcribe") {
     // 설정 창의 탭마다 그림으로 남긴다. 자료는 LIPSYNC_GUIDES · LIPSYNC_HISTORY 의 것을 읽고, 아무것도 바꾸지 않는다.
     Task { @MainActor in
         let m = SettingsModel()
+        m.readsToken = false
         let all = ["low", "medium", "high", "xhigh", "max"]
         let w = SettingsWindow(model: m)
         m.onReload = {
