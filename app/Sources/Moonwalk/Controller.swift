@@ -71,6 +71,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     stopAll()
                 }
             }
+            watchEscape()
             startBrain(token: nil)
             return
         }
@@ -111,6 +112,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ears.onPartial = { [weak self] t in self?.partial(t) }
         ears.onUtterance = { [weak self] t, rest in self?.utterance(t, spoken: true, rest: rest) }
         model.onStop = { [weak self] in self?.stopAll() }
+        model.onResume = { [weak self] in self?.utterance("계속해", spoken: false) }
         model.onAnswer = { [weak self] ok in self?.reply(ok) }
         model.onToggle = { [weak self] in self?.toggleListening() }
         model.onSubmit = { [weak self] t in self?.utterance(t) }

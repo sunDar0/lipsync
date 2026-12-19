@@ -18,6 +18,7 @@ final class PanelModel: ObservableObject {
     @Published var draft = ""
     @Published var typing = false
     var onStop: () -> Void = {}
+    var onResume: () -> Void = {}
     var onAnswer: (Bool) -> Void = { _ in }
     var onToggle: () -> Void = {}
     var onSpeaks: () -> Void = {}
@@ -122,6 +123,9 @@ struct PanelView: View {
                 .accessibilityLabel(model.speaks ? "음성 답변 끄기" : "음성 답변 켜기")
                 if model.mode == .working || model.mode == .speaking || model.todos.contains(where: { $0.state == "keep" }) {
                     Button("정지", action: model.onStop).help("Esc 두 번 또는 \"정지\"")
+                } else if model.todos.contains(where: { $0.state == "paused" }) {
+                    // 멈춰 둔 일이 있다. 말하지 않고도 이어 가게 한다.
+                    Button("이어 하기", action: model.onResume).help("멈춰 둔 일을 이어서 합니다. \"계속해\"라고 말해도 됩니다.")
                 }
             }
             if model.mode == .working, !model.step.isEmpty {
