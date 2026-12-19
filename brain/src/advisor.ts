@@ -16,7 +16,7 @@ const MAX_ASKS = Number(process.env.MOONWALK_ADVISOR_MAX_ASKS) || 12
 
 type Block = { type: 'text'; text: string } | { type: 'image'; source: { type: 'base64'; media_type: 'image/jpeg'; data: string } }
 
-class Inbox implements AsyncIterable<SDKUserMessage> {
+export class Inbox implements AsyncIterable<SDKUserMessage> {
   private queue: SDKUserMessage[] = []
   private wake: (() => void) | null = null
   private closed = false
@@ -77,6 +77,12 @@ const makeEyes = () => createSdkMcpServer({
         return { content: [{ type: 'text' as const, text: r.text }], isError: r.error === true }
       },
     ),
+    learnTool(),
+  ],
+})
+
+/** 노트에 적는 도구. 감독과 계획 담당이 함께 쓴다. */
+export const learnTool = () =>
     tool(
       'learn',
       '프로그램의 노트에 다음에 더 잘하게 해 줄 것을 적거나 고친다. 그 프로그램이 앞에 나오면 비서에게 자동으로 보인다.',
@@ -97,14 +103,10 @@ const makeEyes = () => createSdkMcpServer({
           return { content: [{ type: 'text' as const, text: e instanceof Error ? e.message : String(e) }], isError: true }
         }
       },
-    ),
-  ],
-})
+    )
 
 /** 감독과의 대화 하나. 답을 기다리는 자리를 대화마다 따로 두어, 닫히는 옛 대화가 새 대화의 물음을 건드리지 못하게 한다. */
 interface Talk { inbox: Inbox; asks: number; waiting: ((text: string) => void) | null }
-let talk: Talk | null = null
-let line: Promise<unknown> = Promise.resolve()
 
 function childEnv(): Record<string, string | undefined> {
   const env: Record<string, string | undefined> = { ...process.env }
@@ -115,6 +117,11 @@ function childEnv(): Record<string, string | undefined> {
   return env
 }
 
+/** 깊이 생각하는 역할 하나. 저마다 제 대화를 갖고, 한 번에 하나씩만 묻는다. */
+export function role(name: string, systemPrompt: string, servers: () => Record<string, ReturnType<typeof createSdkMcpServer>>, allowed: string[]) {
+let talk: Talk | null = null
+let line: Promise<unknown> = Promise.resolve()
+
 function open(): Talk {
   const mine: Talk = { inbox: new Inbox(), asks: 0, waiting: null }
   talk = mine
@@ -123,12 +130,12 @@ function open(): Talk {
     options: {
       model: MODEL,
       effort: EFFORT,
-      systemPrompt: ADVISOR_PROMPT,
+      systemPrompt,
       tools: ['WebSearch', 'WebFetch'],
       hooks: webHooks,
-      mcpServers: { eyes: makeEyes() },
+      mcpServers: servers(),
       strictMcpConfig: true,
-      allowedTools: ['mcp__eyes', 'WebSearch', 'WebFetch'],
+      allowedTools: [...allowed, 'WebSearch', 'WebFetch'],
       maxTurns: 30,
       permissionMode: 'dontAsk',
       settingSources: [],
@@ -142,7 +149,7 @@ function open(): Talk {
     try {
       for await (const m of session) {
         if (m.type === 'assistant') {
-          if (m.error) console.error(`감독 오류: ${m.error}`)
+          if (m.error) console.error(`${name} 오류: ${m.error}`)
           else for (const b of m.message.content) if (b.type === 'text' && b.text.trim()) said.push(b.text.trim())
         } else if (m.type === 'result') {
           // 조사하는 동안 흘린 말이 아니라 마지막에 한 말이 답이다.
@@ -152,7 +159,7 @@ function open(): Talk {
         }
       }
     } catch (e) {
-      console.error('감독 오류:', e)
+      console.error(`${name} 오류:`, e)
     }
     if (talk === mine) talk = null
     mine.waiting?.('')
@@ -162,12 +169,12 @@ function open(): Talk {
 }
 
 /** 미리 열어 두어 첫 물음이 늦지 않게 한다. */
-export function warm() {
+function warm() {
   if (!talk) open()
 }
 
-/** 감독에게 묻는다. 대답하지 못하면 빈 글을 준다. 한 번에 하나씩만 묻는다. */
-export function ask(content: Block[], limitSec: number): Promise<string> {
+/** 묻는다. 대답하지 못하면 빈 글을 준다. 한 번에 하나씩만 묻는다. */
+function ask(content: Block[], limitSec: number): Promise<string> {
   const run = async () => {
     let mine = talk
     if (!mine || mine.asks >= MAX_ASKS) {
@@ -184,7 +191,7 @@ export function ask(content: Block[], limitSec: number): Promise<string> {
     clearTimeout(timer)
     if (text !== '\0') return text
     // 늦어진 감독은 버리고 다음에 새로 연다.
-    console.error(`감독이 ${limitSec}초 안에 답하지 못함`)
+    console.error(`${name}이 ${limitSec}초 안에 답하지 못함`)
     here.waiting = null
     if (talk === here) talk = null
     here.inbox.close()
@@ -194,6 +201,12 @@ export function ask(content: Block[], limitSec: number): Promise<string> {
   line = next
   return next
 }
+return { ask, warm }
+}
+
+const advisor = role('감독', ADVISOR_PROMPT, () => ({ eyes: makeEyes() }), ['mcp__eyes'])
+export const ask = advisor.ask
+export const warm = advisor.warm
 
 /** 지금 화면을 감독에게 보일 꼴로 가져온다. */
 export async function screen(): Promise<Block[]> {

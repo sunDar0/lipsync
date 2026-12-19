@@ -275,6 +275,23 @@ final class Operator {
         return Report(text: o.text, image: o.image)
     }
 
+    /// 조작과 나란히 화면만 본다. 조작이 기대는 상태(요소 번호, 확대, 읽어 둔 글자)를 건드리지 않는다.
+    func peek(_ args: [String: Any]) async throws -> Report {
+        let display = frontDisplay()
+        if let r = args["region"] as? [String: Any], let x = number(r["x"]), let y = number(r["y"]),
+           let w = number(r["width"]), let h = number(r["height"]) {
+            let near = try await eyes.shot(display, region: CGRect(x: x, y: y, width: w, height: h))
+            return Report(text: "모니터 전체 그림의 (\(Int(x)),\(Int(y))) 에서 \(Int(w))x\(Int(h)) 을 확대한 그림이다.", image: Eyes.jpeg(near.image))
+        }
+        let s = try await eyes.shot(display)
+        var text = "모니터 \(display.number) 전체 그림이다."
+        if let w = frontWindow() {
+            let k = display.pointsPerPixel, d = display.bounds, seen = w.frame.intersection(d)
+            text += " 앞쪽 앱: \(w.app) / 창: \(w.title). 이 창은 그림의 (\(Int((seen.minX - d.minX) / k)),\(Int((seen.minY - d.minY) / k))) 에서 \(Int(seen.width / k))x\(Int(seen.height / k)) 이다. 작게 보이면 region 으로 확대한다."
+        }
+        return Report(text: text, image: Eyes.jpeg(s.image))
+    }
+
     func menus(_ args: [String: Any]) async throws -> Report {
         guard let app = front else { throw Failure("앞쪽 앱이 없습니다.") }
         onStep("메뉴를 살펴보는 중")

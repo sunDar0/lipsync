@@ -301,6 +301,18 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func perform(_ id: Int, _ name: String, _ args: [String: Any]) {
         guard !stopping else { return brain.result(id: id, text: "사용자가 멈췄다.", image: nil, error: true) }
+        // 화면만 보는 것은 조작의 줄에 세우지 않는다. 조작이 도는 동안에도 계획 담당이 볼 수 있다.
+        if name == "peek" {
+            spawn {
+                do {
+                    let r = try await self.op.peek(args)
+                    self.brain.result(id: id, text: r.text, image: r.image, error: r.failed, place: nil)
+                } catch {
+                    self.brain.result(id: id, text: error.localizedDescription, image: nil, error: true)
+                }
+            }
+            return
+        }
         probe?.log("\(name) \(Probe.json(args))")
         probe?.log("첫 조작 도착" + sinceVoice)
         // 혼잣말에는 읽던 답을 지우지 않도록, 실제로 일을 시작할 때 지운다.

@@ -98,7 +98,7 @@ let trouble = false
 let troubles = 0
 const KEEP_MARK = '[앱 알림] 계속하는 일의 다음 차례다.'
 const keepText = (t: todos.Todo, more: string) =>
-  `${KEEP_MARK}${more}\n${todos.text([t])}\n한 차례는 뜻이 통하는 한 단위다. 지난번에 하던 것을 그대로 잇지 말고, 화면의 표시와 노트의 '돌아가는 방식'에 비추어 지금 가장 값진 일을 새로 고른다. 예상과 달랐던 것과 새로 알게 된 것을 learn 으로 적은 뒤, keep 으로 진행을 적고 마친다. 크게 달라진 것이 없으면 (무시) 만 답한다.`
+  `${KEEP_MARK}${more}\n${todos.text([t])}\n${work.planText() && work.planText() + '\n'}계획의 '지금 할 것' 맨 위부터 한다. 차례는 '지금 할 것'을 다 했거나 남은 것이 모두 기다려야 하는 것일 때 끝난다. 그때 새로 알게 된 것을 learn 으로 적고 keep 으로 진행을 적은 뒤 마친다. 크게 달라진 것이 없으면 (무시) 만 답한다.`
 function afterTurn(answer: string) {
   const left = todos.pending()
   if (!left.length) {
@@ -282,7 +282,12 @@ async function read(current: Query) {
         held = ''
         const answer = closeTurn()
         // 한도에 닿아 끊겼을 때도 어디까지 했는지는 모델이 사실대로 말한다.
-        if (m.subtype === 'error_max_turns') send({ t: 'say', text: (await work.wrapUp()) || '너무 오래 걸려서 여기서 멈췄습니다.' })
+        // 계속하는 일은 한도에 닿아도 끊지 않는다. 일지가 이어 주므로 대화만 새로 바꿔 계속한다.
+        if (m.subtype === 'error_max_turns') {
+          if (todos.keeping()) renewSoon = true
+          else send({ t: 'say', text: (await work.wrapUp()) || '너무 오래 걸려서 여기서 멈췄습니다.' })
+        }
+        work.rest()
         send({ t: 'idle' })
         afterTurn(answer)
         if (renewSoon) renew()
@@ -293,6 +298,7 @@ async function read(current: Query) {
     if (current !== session) return
     const message = e instanceof Error ? e.message : String(e)
     send({ t: 'error', message, auth: /auth|401|token/i.test(message) })
+    work.rest()
     send({ t: 'idle' })
     unanswered = 0
     closeTurn()

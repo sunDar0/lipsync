@@ -1,6 +1,7 @@
 import type { HookCallbackMatcher } from '@anthropic-ai/claude-agent-sdk'
 import * as advisor from './advisor.ts'
 import * as notes from './notes.ts'
+import * as planner from './planner.ts'
 import * as todos from './todos.ts'
 import { send } from './wire.ts'
 
@@ -23,6 +24,47 @@ let keepRounds = 0
 let repeating = false
 let onReturn: () => void = () => {}
 let stuck = ''
+let seen: string[] = []
+let planning = false
+let passing = false
+let again = false
+let planTimer: NodeJS.Timeout | undefined
+/** 조작할 때마다 비서에게 보이는 계획. */
+export const planText = () => planner.forOperator()
+/** 비서가 계획에 없는 할 것을 화면에서 보았다. 계획 담당에게 넘긴다. */
+export function sawMore(items: string[]) {
+  seen = [...seen, ...items].slice(-20)
+  wakePlanner()
+}
+/** 계획 담당을 깨운다. 살피는 중이면 끝난 뒤 한 번 더 살피게 한다. 다시 볼 때는 계획 담당이 스스로 정한다. */
+function wakePlanner() {
+  if (!planning || planner.isQuiet()) return
+  clearTimeout(planTimer)
+  if (passing) return void (again = true)
+  passing = true
+  const fresh = seen
+  seen = []
+  const more = fresh.length ? `\n\n비서가 화면에서 새로 본 것:\n${fresh.map((s) => `- ${s}`).join('\n')}` : ''
+  planner.pass(`[계획]\n${facts()}${more}`, () => app, () => !!todos.keeping()).catch((e) => console.error('계획 담당 오류:', e)).then(() => {
+    passing = false
+    if (!planning || planner.isQuiet()) return
+    if (again) {
+      again = false
+      wakePlanner()
+    } else planTimer = setTimeout(wakePlanner, planner.againSec() * 1000)
+  })
+}
+/** 계속하는 일이 시작됐다. 지난 일지를 이어받는다. */
+export function keepStarted() {
+  planner.start(app, true)
+  planning = true
+  wakePlanner()
+}
+/** 차례가 끝났다. 계획 담당도 쉰다. */
+export function rest() {
+  planning = false
+  clearTimeout(planTimer)
+}
 /** 비서가 막혔다고 적었다. 이번 차례는 감독이 반드시 본다. */
 export const gotStuck = (what: string) => void (stuck = what)
 let fixed = ''
@@ -49,6 +91,10 @@ export function begin(text: string, front: string, isRepeat: boolean) {
   if (front) app = front
   advisor.setFront(app)
   repeating = isRepeat
+  if (!isRepeat && !todos.keeping()) planner.start(app, false)
+  // 계속하는 일의 차례는 시작부터, 그 밖의 일은 손을 대기 시작할 때부터 계획 담당이 함께 본다.
+  planning = !!todos.keeping()
+  if (planning) wakePlanner()
   if (isRepeat) keepRounds++
 }
 
@@ -73,6 +119,10 @@ export function record(line: string) {
 
 export function didAct() {
   acts++
+  if (!planning) {
+    planning = true
+    wakePlanner()
+  }
   unjudged++
 }
 
@@ -91,6 +141,7 @@ function facts(answer?: string): string {
     `앞에 있는 프로그램: ${app || '모름'}`,
     note && `이 프로그램의 노트:\n${note}`,
     `비서가 이번에 한 일:\n${log.length ? log.map((l, i) => `${i + 1}. ${l}`).join('\n') : '아직 없음'}`,
+    planner.whole() && `계획 담당의 일지:\n${planner.whole()}`,
     answer !== undefined && `비서가 하려는 답: ${answer || '(말없이 끝내려 함)'}`,
   ].filter(Boolean).join('\n\n')
 }

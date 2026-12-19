@@ -62,6 +62,8 @@ async function forward(name: AppTool, args: unknown) {
     work.didAct()
     const why = (args as { why?: string }).why
     const expect = (args as { expect?: string }).expect
+    const seen = (args as { seen?: string[] }).seen
+    if (seen?.length) work.sawMore(seen)
     work.record(`조작${why ? `(뜻: ${why})` : ''}${expect ? `(예상: ${expect})` : ''}: ${steps.map(brief).join(' → ')} ⇒ ${r.error ? '실패' : '됨'}${r.place ? `, 앞 창: ${r.place.app} ${r.place.window}` : ''}${/^\d+\. 실패.*$/m.exec(r.text)?.[0] ? ` (${/^\d+\. 실패.*$/m.exec(r.text)![0]})` : ''}`)
     if (r.place?.app) work.setFront(r.place.app)
     if (!r.error) {
@@ -72,7 +74,7 @@ async function forward(name: AppTool, args: unknown) {
     if (r.place) note(history.placeLine(r.place))
   }
   const content: ({ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string })[] =
-    [{ type: 'text', text: [r.text, r.place && notes.forPlace(r.place)].filter(Boolean).join('\n\n') }]
+    [{ type: 'text', text: [r.text, name === 'act' && work.planText(), r.place && notes.forPlace(r.place)].filter(Boolean).join('\n\n') }]
   if (r.image) content.push({ type: 'image', data: r.image, mimeType: 'image/jpeg' })
   return { content, isError: r.error === true }
 }
@@ -97,6 +99,7 @@ export const makeMacServer = () => createSdkMcpServer({
       {
         steps: z.array(step).min(1).max(20),
         why: z.string().max(120).optional().describe('이 조작으로 무엇을 이루려는지 한 줄. 뻔한 조작이면 비운다. 감독이 당신의 뜻을 알 수 있게 한다'),
+        seen: z.array(z.string().max(80)).max(8).optional().describe('계획에 없는데 화면에서 새로 본 할 것, 또는 계획이 화면과 어긋난 것. 계획 담당에게 넘어간다. 없으면 비운다'),
         expect: z.string().max(120).optional().describe('처음 해 보거나 효과를 확실히 모르는 조작일 때: 무엇이 어떻게 바뀔 것으로 보는지. 결과가 오면 이것과 견준다'),
       },
       (args) => forward('act', args),
@@ -192,18 +195,16 @@ export const makeMacServer = () => createSdkMcpServer({
       {
         id: z.number().int().optional().describe('[할 일 목록]에 있는 번호. 처음 시작할 때는 비운다'),
         what: z.string().min(2).max(120).optional().describe('처음 시작할 때: 무엇을 계속하는지'),
-        progress: z.string().max(300).optional().describe('지금 단계와 수치, 이번 차례에 받은 것과 쓴 것과 나아간 것, 다음 차례에 할 일. 진전이 있는지 다음에 견줄 수 있게 숫자로 적는다'),
+        progress: z.string().max(300).optional().describe('지금 단계와 수치, 이번 차례에 받은 것과 쓴 것과 나아간 것. 진전이 있는지 다음에 견줄 수 있게 숫자로 적는다'),
         order: z.string().max(200).optional().describe('계속하는 동안 사용자가 새로 덧붙인 지시. 다음 차례에도 지킬 수 있게 무엇을 어떻게 바꾸는지 풀어서 적는다'),
-        better: z.string().max(200).optional().describe('이번에 본 화면들에서 목적에 도움이 되는데 아직 안 한 것이 있을 때만 적는다'),
         stuck: z.string().max(300).optional().describe('이번 차례에 지거나, 실패하거나, 막혀서 넘지 못한 것이 있을 때만 적는다. 무엇을 하다가 얼마나 모자랐는지, 무엇이 얼마나 채워지면 다시 올지. 적으면 감독이 살펴본다'),
-        wait_sec: z.number().min(1).max(600).optional().describe('다음 차례까지 쉴 시간. 바로 할 일이 남았으면 1, 저절로 진행되는 동안이면 길게'),
+        wait_sec: z.number().min(1).max(600).optional().describe('다음 차례까지 쉴 시간. 바로 할 일이 남았으면 1. 저절로 진행되는 것만 남고 그동안 할 일이 하나도 없을 때만 길게'),
       },
-      async ({ id, what, progress, order, better, stuck, wait_sec }) => {
+      async ({ id, what, progress, order, stuck, wait_sec }) => {
         // 처음 시작할 때 감독이 이 일을 잘한다는 것이 무엇인지 정한다. 비서는 그 기준으로 진전을 잰다.
         const fresh = id === undefined && !todos.keeping() && !!what
         const aim = fresh ? await work.aim(what!) : ''
         return local(() => {
-          if (progress !== undefined && better) progress += ` / 다음에 먼저 할 것: ${better}`
           if (stuck) work.gotStuck(stuck)
           const patch = { state: 'keep' as const, ...(progress !== undefined && { note: progress }), wait: wait_sec ?? 3 }
           const now = todos.keeping()
@@ -213,6 +214,7 @@ export const makeMacServer = () => createSdkMcpServer({
           else if (what) todos.add(what, 'keep', { note: progress ?? '', wait: wait_sec ?? 3, ...(order && { orders: [order] }), ...(aim && { aim }) })
           else throw new Error('처음 시작할 때는 what 이 있어야 한다.')
           work.record(`계속하는 일: ${what ?? ''} ${progress ?? ''} ${order ? `지시: ${order}` : ''} ${stuck ? `막힌 것: ${stuck}` : ''}`)
+          if (fresh) work.keepStarted()
           if (aim) return `적었다. 감독이 정한 기준이다. 이 기준으로 진전을 재고 그대로 따른다.\n${aim}`
           return stuck ? '적었다. 막힌 것은 감독이 살펴본다. 답을 마치면 감독의 말이 온다.' : '적었다. 이번 차례를 마쳤으면 답을 마친다. 다음 차례는 앱이 시킨다.'
         })
