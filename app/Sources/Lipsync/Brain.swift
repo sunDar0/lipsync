@@ -19,6 +19,8 @@ final class Brain {
         case permitted(Bool)
         /// 들은 말 하나를 비서가 자기에게 한 말로 받아들였는지.
         case heard(Int, heeded: Bool)
+        /// 이 계정으로 쓸 수 있는 모델들.
+        case models([SettingsModel.Choice])
     }
 
     /// 때가 된 일정. 언제 시작할지는 앱이 단계에 따라 정한다.
@@ -77,6 +79,9 @@ final class Brain {
         for k in env.keys where k == "CLAUDECODE" || k.hasPrefix("CLAUDE_CODE_") { env[k] = nil }
         if env["LIPSYNC_GUIDES"] == nil { env["LIPSYNC_GUIDES"] = Self.guides.path }
         if env["LIPSYNC_HISTORY"] == nil { env["LIPSYNC_HISTORY"] = Self.history.path }
+        // 설정 창에서 고른 모델과 생각 깊이. 고르지 않았으면 두뇌의 추천값을 쓴다.
+        if env["LIPSYNC_MODEL"] == nil { env["LIPSYNC_MODEL"] = Prefs.model }
+        if env["LIPSYNC_EFFORT"] == nil { env["LIPSYNC_EFFORT"] = Prefs.effort }
         if let token {
             env["CLAUDE_CODE_OAUTH_TOKEN"] = token
             env["CLAUDE_CONFIG_DIR"] = home.appending(path: "claude").path
@@ -153,6 +158,8 @@ final class Brain {
     /// 하려는 동작이 일정을 걸 때 미리 허락한 범위 안인지 감독에게 묻는다.
     func permit(_ what: String, allowed: String) { send(["t": "permit", "what": what, "allowed": allowed]) }
     func forget() { send(["t": "forget"]) }
+    func unschedule(_ id: Int) { send(["t": "unschedule", "id": id]) }
+    func untrust(_ host: String) { send(["t": "untrust", "host": host]) }
     func interrupt() { send(["t": "interrupt"]) }
     func result(id: Int, text: String, image: String?, error: Bool, place: [String: String]? = nil) {
         var m: [String: Any] = ["t": "result", "id": id, "text": text, "error": error]
@@ -186,6 +193,10 @@ final class Brain {
             onEvent(.due(Due(id: m["id"] as? Int ?? 0, text: m["text"] as? String ?? "", what: m["what"] as? String ?? "", level: m["level"] as? String ?? "normal",
                              allowed: m["allowed"] as? String ?? "", late: (m["late"] as? NSNumber)?.doubleValue ?? 0, force: m["force"] as? Bool ?? false)))
         case "undue": onEvent(.undue(m["id"] as? Int ?? 0))
+        case "models":
+            onEvent(.models((m["items"] as? [[String: Any]] ?? []).map {
+                .init(value: $0["value"] as? String ?? "", name: $0["name"] as? String ?? "", about: $0["about"] as? String ?? "", efforts: $0["efforts"] as? [String] ?? [])
+            }))
         case "permitted": onEvent(.permitted(m["ok"] as? Bool ?? false))
         case "heard": onEvent(.heard(m["uid"] as? Int ?? 0, heeded: m["heeded"] as? Bool ?? false))
         case "error": onEvent(.error(m["message"] as? String ?? "알 수 없는 오류", auth: m["auth"] as? Bool ?? false))

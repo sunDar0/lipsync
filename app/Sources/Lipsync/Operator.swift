@@ -114,6 +114,16 @@ final class Operator {
         return all.isEmpty ? "지금 가려 둔 것은 없다." : "지금 가려 둔 것: " + all.joined(separator: ", ")
     }
 
+    /// 지금 가려 둔 것. 설정 창이 보여 준다.
+    var veiled: [(key: String, name: String, whole: Bool)] {
+        veiledApps.map { ($0.key, $0.value, true) } + veiledWindows.map { (String($0.key), $0.value, false) }
+    }
+    func unveil(_ key: String, whole: Bool) async {
+        if whole { veiledApps[key] = nil } else if let id = Int(key) { veiledWindows[id] = nil }
+        try? JSONEncoder().encode(veiledApps).write(to: Self.veilFile, options: .atomic)
+        await syncVeil()
+    }
+
     /// 사용자가 보지 말라고 한 창을 가리거나 다시 보인다. 가린 창은 그림에도 글자 목록에도 들어오지 않고, 누를 수도 없다.
     func hide(_ args: [String: Any]) async -> Report {
         let on = args["on"] as? Bool ?? true
@@ -206,7 +216,7 @@ final class Operator {
             ? "사용자가 다른 창을 직접 쓰다가 돌아왔다(\(waited)초 기다림). 새 화면에서 달라진 것을 확인하고 이어 간다."
             : "사용자가 다른 창을 직접 쓰다가 \(Int(Self.awayLimit))초 동안 입력이 없었다(\(waited)초 기다림). 사용자가 쓰던 창과 적던 글은 건드리지 않고 이어 간다."
     }
-    static let awayLimit: TimeInterval = Double(ProcessInfo.processInfo.environment["LIPSYNC_AWAY_SEC"] ?? "") ?? 30
+    static var awayLimit: TimeInterval { Double(ProcessInfo.processInfo.environment["LIPSYNC_AWAY_SEC"] ?? "") ?? Prefs.awaySec }
 
     /// 사용자가 말하는 동안 손을 멈춘다. 말이 이어지면 늘어나고, 배경 소리에 묶이지 않게 8초를 넘기지 않는다.
     func hold() {

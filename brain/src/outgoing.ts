@@ -60,6 +60,15 @@ export function trust(host: string) {
   }
 }
 
+/** 사용자가 설정에서 허락을 거뒀다. 다음에는 다시 묻는다. */
+export function untrust(host: string) {
+  try {
+    writeFileSync(trustedFile, JSON.stringify(trusted().filter((h) => h !== host)), { mode: 0o600 })
+  } catch (e) {
+    console.error('허락한 사이트를 지우지 못함:', e)
+  }
+}
+
 /**
  * 주소를 여는 것만으로도 값이 그 사이트로 간다. 긴 값을 실은 주소이고, 그 사이트가 사용자의 말에도 허락한 목록에도 없으면
  * 사용자에게 물을 까닭을 돌려준다. 뜻을 헤아리지 않는 최소한의 그물이다.

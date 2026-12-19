@@ -18,11 +18,17 @@ export type FromApp =
   | { t: 'watched'; id: number; ok: boolean }
   | { t: 'note'; said: string; place?: Place }
   | { t: 'interrupt' }
+  /** 설정 창에서 일정을 취소했다. */
+  | { t: 'unschedule'; id: number }
+  /** 설정 창에서 허락한 사이트를 지웠다. */
+  | { t: 'untrust'; host: string }
   | { t: 'began'; id: number }
   | { t: 'permit'; what: string; allowed: string }
 
 export type ToApp =
   | { t: 'ready' }
+  /** 이 계정으로 쓸 수 있는 모델과 지금 쓰는 것. 설정 창이 보여 준다. */
+  | { t: 'models'; items: { value: string; name: string; about: string; efforts: string[] }[]; model: string; effort: string }
   | { t: 'busy' }
   | { t: 'idle' }
   | { t: 'halted' }

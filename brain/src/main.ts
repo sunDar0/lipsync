@@ -4,6 +4,7 @@ import * as advisor from './advisor.ts'
 import { index } from './guides.ts'
 import * as history from './history.ts'
 import * as notes from './notes.ts'
+import * as outgoing from './outgoing.ts'
 import { makeMacServer, startTurn, whenForgotten } from './tools.ts'
 import * as todos from './todos.ts'
 import * as schedule from './schedule.ts'
@@ -12,12 +13,14 @@ import * as work from './work.ts'
 import { listen, send, settle, type Follow, type Place, type Screen } from './wire.ts'
 
 const MODEL = process.env.LIPSYNC_MODEL || 'claude-opus-5-5'
-type Effort = 'low' | 'medium' | 'high'
+type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+const DEPTH: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max']
 // 조작은 빠르게 한다. 깊이 생각할 일은 감독이 맡고, 감독이 되돌려 보낸 뒤에는 비서도 더 깊이 생각한다.
 /** 한 차례에 모델이 주고받을 수 있는 횟수. 판단이 아니라 사용량을 지키는 한도다. */
 const MAX_TURNS = Number(process.env.LIPSYNC_MAX_TURNS) || 100
 const EFFORT = (process.env.LIPSYNC_EFFORT || 'low') as Effort
-const EFFORT_AFTER_RETURN = (process.env.LIPSYNC_EFFORT_RETURNED || 'medium') as Effort
+// 감독이 돌려보낸 뒤에는 한 단계 깊게 생각한다. 사용자가 더 깊게 골라 뒀으면 그대로 둔다.
+const EFFORT_AFTER_RETURN = (process.env.LIPSYNC_EFFORT_RETURNED || DEPTH[Math.max(DEPTH.indexOf(EFFORT), 1)]) as Effort
 let deeper = false
 // 화면 이미지가 쌓이면 느려지고 사용량이 늘어, 이만큼 쌓이면 쉬는 틈에 새 세션으로 바꾼다.
 const MAX_IMAGES = Number(process.env.LIPSYNC_MAX_IMAGES) || 40
@@ -460,6 +463,14 @@ listen((m) => {
       return
     case 'watched': return todos.watched(m.id, m.ok ? 'done' : 'failed')
     case 'began': return schedule.started(m.id)
+    case 'unschedule':
+      try {
+        schedule.remove(m.id)
+      } catch (e) {
+        console.error('일정을 취소하지 못함:', e)
+      }
+      return
+    case 'untrust': return outgoing.untrust(m.host)
     case 'permit':
       void work.permitted(m.what, m.allowed).then((ok) => send({ t: 'permitted', ok }), () => send({ t: 'permitted', ok: false }))
       return
@@ -482,3 +493,12 @@ listen((m) => {
 })
 schedule.start()
 send({ t: 'ready' })
+session!.supportedModels().then(
+  (all) => send({
+    t: 'models',
+    items: all.map((m) => ({ value: m.resolvedModel ?? m.value, name: m.displayName, about: m.description, efforts: m.supportsEffort === false ? [] : m.supportedEffortLevels ?? DEPTH })),
+    model: MODEL,
+    effort: EFFORT,
+  }),
+  (e) => console.error('모델 목록을 받지 못함:', e),
+)

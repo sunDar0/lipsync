@@ -86,6 +86,64 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if token == nil || !UserDefaults.standard.bool(forKey: "onboarded") { showOnboarding() } else { askPermissions() }
     }
 
+    // MARK: - 설정
+
+    private var settings: SettingsWindow?
+    private var choices: [SettingsModel.Choice] = []
+    /// 모델이나 생각 깊이를 바꿨다. 하던 일이 끝나면 새로 연결한다.
+    private var brainPrefsChanged = false
+
+    private func applyBrainPrefs() {
+        guard !busy else { brainPrefsChanged = true; return }
+        brainPrefsChanged = false
+        if let t = TokenStore.load() { startBrain(token: t) }
+    }
+
+    @objc private func showSettings() {
+        if let w = settings { w.makeKeyAndOrderFront(nil); NSApp.activate(); return }
+        let m = SettingsModel()
+        m.command = (Brain.claude?.path ?? "", ["setup-token"])
+        m.onReload = { [weak self, weak m] in
+            guard let self, let m else { return }
+            m.choices = self.choices
+            m.trouble = self.lastError
+            m.panelShown = self.panel.isVisible
+            m.speaks = self.speaks
+            m.filtersSpeakers = self.filtersSpeakers
+            m.voice = self.voice.summary
+            m.skipped = self.voice.skipped.enumerated().map { .init(id: $0.offset, text: $0.element.text) }
+            m.veils = self.op.veiled.map { .init(key: $0.key, name: $0.name, whole: $0.whole) }.sorted { $0.name < $1.name }
+        }
+        m.onBrainPrefs = { [weak self] in self?.applyBrainPrefs() }
+        m.onToken = { [weak self] token in
+            do { try TokenStore.save(token) } catch { return false }
+            self?.lastError = ""
+            self?.startBrain(token: token)
+            return true
+        }
+        m.onDeleteToken = { [weak self] in self?.deleteToken() }
+        m.onPanel = { [weak self] on in if on { self?.panel.orderFrontRegardless() } else { self?.panel.orderOut(nil) } }
+        m.onHotKey = { [weak self] in self?.bindHotKey() ?? false }
+        m.onSpeaks = { [weak self] on in self?.speaks = on }
+        m.onFilter = { [weak self] on in if on != self?.filtersSpeakers { self?.toggleEcho() } }
+        m.onVoice = { [weak self] action in _ = self?.voice.handle(["action": action]) }
+        m.onAdopt = { [weak self] i in self?.voice.adopt(i) }
+        m.onUnveil = { [weak self, weak m] v in
+            Task {
+                await self?.op.unveil(v.key, whole: v.whole)
+                m?.reload()
+            }
+        }
+        m.onUntrust = { [weak self] host in self?.brain.untrust(host) }
+        m.onUnschedule = { [weak self] id in self?.brain.unschedule(id) }
+        m.onClearHistory = { [weak self] in self?.clearHistory() }
+        m.onOnboarding = { [weak self] in self?.showOnboarding() }
+        let w = SettingsWindow(model: m)
+        settings = w
+        w.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+    }
+
     // MARK: - 처음 설정
 
     private var onboarding: OnboardingWindow?
@@ -346,6 +404,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             nextDue = next.map { Date(timeIntervalSince1970: $0) }
             probe?.log("걸린 일정 \(count)개" + (nextDue.map { String(format: ", 다음은 %.0f초 뒤", $0.timeIntervalSinceNow) } ?? ""))
         case .due(let d): onDue(d)
+        case .models(let all):
+            choices = all
+            settings?.model.choices = all
         case .undue(let id):
             dues[id]?.cancel()
             dues[id] = nil
@@ -359,6 +420,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // 처음 설정의 '한번 말해 보세요'는 답이 나오면 된 것이다.
             if busy, lastError.isEmpty, onboarding?.model.step == .tryIt, !model.reply.isEmpty { onboarding?.model.tried = true }
             setBusy(false)
+            if brainPrefsChanged { DispatchQueue.main.async { [weak self] in self?.applyBrainPrefs() } }
             running = nil
             // 점검 실행: 곧 시작할 일정이 있으면 그 일까지 본다.
             if probe != nil, lastError.isEmpty, !dues.isEmpty || (nextDue.map { $0.timeIntervalSinceNow < 180 } ?? false) { return }
@@ -638,8 +700,6 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let t = TokenStore.load() { startBrain(token: t) } else { changeToken() }
     }
 
-    @objc private func changeTokenFromMenu() { changeToken() }
-
     private func changeToken(reason: String? = nil) {
         let alert = NSAlert()
         alert.messageText = TokenStore.load() == nil ? "Claude 장기 토큰 입력" : "Claude 장기 토큰 바꾸기"
@@ -669,11 +729,6 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         brain.stop()
         setBusy(false)
         show("토큰을 지우고 연결을 끊었습니다.")
-    }
-
-    @objc private func openHistory() {
-        try? FileManager.default.createDirectory(at: Brain.history, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        NSWorkspace.shared.open(Brain.history)
     }
 
     @objc private func clearHistory() {
@@ -720,19 +775,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             i.state = on ? .on : .off
             menu.addItem(i)
         }
-        add(ears.listening ? "듣기 끄기 (⌃⌥Space)" : "듣기 켜기 (⌃⌥Space)", #selector(toggleListening))
+        add(ears.listening ? "듣기 끄기 (\(Prefs.hotKeyLabel))" : "듣기 켜기 (\(Prefs.hotKeyLabel))", #selector(toggleListening))
         add("답을 소리로 읽기", #selector(toggleSpeaks), on: speaks)
-        add("스피커 소리 걸러내기", #selector(toggleEcho), on: filtersSpeakers)
         add("상태 바 보이기", #selector(togglePanel), on: panel.isVisible)
         menu.addItem(.separator())
-        add("처음 설정 다시 보기…", #selector(showOnboarding))
-        add("토큰 바꾸기…", #selector(changeTokenFromMenu))
-        add("토큰 지우기", #selector(deleteToken))
+        add("설정…", #selector(showSettings))
         add("다시 연결", #selector(reconnect))
-        add("익힌 사용법 보기", #selector(openGuides))
-        add("작업 기록 보기", #selector(openHistory))
-        add("작업 기록 지우기…", #selector(clearHistory))
-        add("권한 설정 열기", #selector(openPrivacy))
         menu.addItem(.separator())
         add("종료", #selector(quit))
     }
@@ -751,14 +799,6 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func toggleSpeaks() { speaks.toggle() }
     @objc private func togglePanel() { if panel.isVisible { panel.orderOut(nil) } else { panel.orderFrontRegardless() } }
     @objc private func quit() { NSApp.terminate(nil) }
-    @objc private func openGuides() {
-        try? FileManager.default.createDirectory(at: Brain.guides, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        NSWorkspace.shared.open(Brain.guides)
-    }
-    @objc private func openPrivacy() {
-        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
-    }
-
     func applicationWillTerminate(_ n: Notification) { brain.stop() }
 
     private func askPermissions() {
@@ -781,9 +821,15 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             MainActor.assumeIsolated { me.toggleListening() }
             return noErr
         }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), nil)
-        let status = RegisterEventHotKey(UInt32(kVK_Space), UInt32(controlKey | optionKey), EventHotKeyID(signature: 0x5650_494C, id: 1),
-                                         GetApplicationEventTarget(), 0, &hotKey)
-        if status != noErr { show("⌃⌥Space 단축키를 다른 앱이 쓰고 있습니다. 메뉴에서 켜 주세요.") }
+        if !bindHotKey() { show("\(Prefs.hotKeyLabel) 단축키를 다른 앱이 쓰고 있습니다. 설정에서 바꾸거나 메뉴에서 켜 주세요.") }
+    }
+
+    /// 설정에서 고른 조합으로 단축키를 건다. 다른 앱이 쓰고 있으면 false.
+    private func bindHotKey() -> Bool {
+        if let hotKey { UnregisterEventHotKey(hotKey) }
+        hotKey = nil
+        let k = Prefs.hotKey
+        return RegisterEventHotKey(UInt32(k.code), UInt32(k.mods), EventHotKeyID(signature: 0x5650_494C, id: 1), GetApplicationEventTarget(), 0, &hotKey) == noErr
     }
 
     private func watchEscape() {

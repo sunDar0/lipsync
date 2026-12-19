@@ -73,6 +73,33 @@ if let path = value("--transcribe") {
         exit(0)
     }
     app.run()
+} else if let dir = value("--settings-shots") {
+    // 설정 창의 탭마다 그림으로 남긴다. 자료는 LIPSYNC_GUIDES · LIPSYNC_HISTORY 의 것을 읽고, 아무것도 바꾸지 않는다.
+    Task { @MainActor in
+        let m = SettingsModel()
+        let all = ["low", "medium", "high", "xhigh", "max"]
+        let w = SettingsWindow(model: m)
+        m.onReload = {
+            m.choices = [.init(value: "claude-opus-5-5", name: "Default (recommended)", about: "Opus 5.5 · For complex work and everyday tasks", efforts: all),
+                         .init(value: "claude-opus-5-5", name: "Opus 5.5", about: "For complex work and everyday tasks", efforts: all),
+                         .init(value: "claude-fable-5-2", name: "Fable 5.2", about: "For your toughest challenges", efforts: all),
+                         .init(value: "claude-sonnet-5-5", name: "Sonnet 5.5", about: "Most efficient for simpler tasks", efforts: all)]
+            m.voice = .init(mode: "learning", asked: 12, need: 20, ready: true)
+            m.skipped = [.init(id: 0, text: "그 보고서 파일 좀 지워 줘")]
+            m.veils = [.init(key: "com.kakao.KakaoTalkMac", name: "카카오톡", whole: true)]
+        }
+        w.level = .floating
+        w.orderFrontRegardless()
+        m.reload()
+        m.connected = true
+        for (i, name) in ["general", "claude", "listening", "safety", "memory"].enumerated() {
+            m.tab = i
+            try? await Task.sleep(for: .seconds(0.8))
+            w.snapshot(to: URL(filePath: dir).appending(path: "\(i + 1)-\(name).png"))
+        }
+        exit(0)
+    }
+    app.run()
 } else if let path = value("--look") {
     Task { @MainActor in
         do {

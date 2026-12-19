@@ -35,6 +35,10 @@ final class Voice {
     private var sent: [Int: Int] = [:]
     /// 다른 목소리라 넘긴 마지막 말.
     private var passed: (text: String, print: [Float])?
+    /// 다른 목소리라 넘긴 최근 말들. 설정 창에서 보고 내 목소리라고 바로잡을 수 있다. 파일로 남기지 않는다.
+    private(set) var skipped: [(text: String, print: [Float])] = []
+    struct Summary: Equatable { let mode: String, asked: Int, need: Int, ready: Bool }
+    var summary: Summary { Summary(mode: state.mode, asked: state.groups.reduce(0) { $0 + $1.asked }, need: Self.need, ready: diarizer != nil) }
     var onDecided: (String) -> Void = { _ in }
     var onLog: (String) -> Void = { _ in }
 
@@ -78,6 +82,7 @@ final class Voice {
             onLog(String(format: "목소리 거리 %.2f (%.1f초)", d, seconds))
             guard d < Self.limit else {
                 passed = (text, print)
+                skipped = Array((skipped + [(text, print)]).suffix(5))
                 return false
             }
             // 확실히 주인인 말로 기준을 조금씩 따라가게 한다.
@@ -138,12 +143,22 @@ final class Voice {
         }
     }
 
+    /// 설정 창에서 넘긴 말 하나를 내 목소리라고 바로잡았다.
+    func adopt(_ i: Int) {
+        guard skipped.indices.contains(i) else { return }
+        let p = skipped.remove(at: i)
+        if let owner = state.owner { state.owner = Self.blend(owner, p.print, 0.4) }
+        if passed?.text == p.text { passed = nil }
+        save()
+    }
+
     /// 사용자가 목소리 가리기에 대해 한 말을 처리한다.
     func handle(_ args: [String: Any]) -> (text: String, failed: Bool) {
         switch args["action"] as? String ?? "status" {
         case "relearn":
             state = State()
             passed = nil
+            skipped = []
             sent = [:]
         case "off":
             state.mode = "off"
