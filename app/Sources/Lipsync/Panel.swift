@@ -99,10 +99,13 @@ struct PanelView: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            Button(action: model.onToggle) { Avatar(wave: wave, mode: model.mode) }
-                .buttonStyle(.plain)
-                .help("\(status) · 누르면 듣기를 \(model.hearing ? "끕니다" : "켭니다") (\(Prefs.hotKeyLabel))")
+            // 단추나 도움말 풍선을 쓰지 않는다. 시스템이 단추 둘레에 덧그리는 것이 없도록 그림에 누르는 동작만 붙인다.
+            Avatar(wave: wave, mode: model.mode)
+                .onTapGesture { model.onToggle() }
+                .accessibilityElement()
+                .accessibilityAddTraits(.isButton)
                 .accessibilityLabel(status)
+                .accessibilityAction { model.onToggle() }
                 // 겹치는 곳에서는 입술이 알약 위에 온다.
                 .zIndex(1)
             if model.typing {
@@ -127,14 +130,14 @@ struct PanelView: View {
                             Image(systemName: "stop.fill").font(.system(size: 8, weight: .bold)).foregroundStyle(.black)
                                 .frame(width: 20, height: 20).background(.white, in: Circle())
                         }
-                        .buttonStyle(.plain).help("정지 · Esc 두 번 또는 \"정지\"").accessibilityLabel("정지")
+                        .buttonStyle(.plain).accessibilityLabel("정지")
                     } else if paused {
                         // 멈춰 둔 일이 있다. 말하지 않고도 이어 가게 한다.
                         Button(action: model.onResume) {
                             Image(systemName: "play.fill").font(.system(size: 8, weight: .bold)).foregroundStyle(.black)
                                 .frame(width: 20, height: 20).background(.white, in: Circle())
                         }
-                        .buttonStyle(.plain).help("멈춰 둔 일을 이어서 합니다. \"계속해\"라고 말해도 됩니다.").accessibilityLabel("이어 하기")
+                        .buttonStyle(.plain).accessibilityLabel("이어 하기")
                     }
                 }
                 .pill(button: model.mode == .working || model.mode == .speaking || keeping || paused).padding(.top, -12)
@@ -209,7 +212,6 @@ struct Avatar: View {
 
     var body: some View {
         PhotoLipsView(wave: wave, mode: mode, width: width)
-            .shadow(color: .black.opacity(0.4), radius: 4, y: 2)
             // 아래 알약이 입술에 바짝 붙도록, 벌어질 자리로 남긴 빈 곳만큼 당긴다.
             // 입술 영역은 줄이지 않는다. 줄이면 아랫입술이 눌리지 않는다. 알약 쪽이 올라와 붙는다.
             .padding(.horizontal, 8).padding(.top, 4)
@@ -221,6 +223,8 @@ struct Avatar: View {
 final class StatusPanel: NSPanel {
     /// 창의 크기. 내용이 가장 클 때(승인 요청과 할 일 목록)도 들어가도록 넉넉히 잡는다.
     static let size = CGSize(width: 420, height: 340)
+    /// 창의 위 끝은 메뉴 막대 바로 밑에 둔다. 더 올리면 입술의 빛이 메뉴 막대에 반듯하게 잘려 네모처럼 보인다.
+    static let lift: CGFloat = 3
     var wantsKey = false
     private var atTop = true
     private let model: PanelModel
@@ -266,7 +270,7 @@ final class StatusPanel: NSPanel {
 
     func place() {
         guard let s = homeScreen?.visibleFrame else { return }
-        setFrameOrigin(.init(x: s.midX - frame.width / 2, y: atTop ? s.maxY - frame.height - 2 : s.minY + 16 + model.solid.height - frame.height))
+        setFrameOrigin(.init(x: s.midX - frame.width / 2, y: atTop ? s.maxY - frame.height + Self.lift : s.minY + 16 + model.solid.height - frame.height))
     }
 
     /// 기본 위치인 화면 상단으로 돌아간다.
@@ -423,7 +427,6 @@ struct AnswerView: View {
             .fixedSize()
             .contentShape(Rectangle())
             .onTapGesture(perform: dismiss)
-            .help("누르면 닫힙니다")
             .task(id: text) {
                 guard typed else { return }
                 // 짧은 답은 또박또박, 긴 답은 3초 안에 다 나오도록 빨리 친다.

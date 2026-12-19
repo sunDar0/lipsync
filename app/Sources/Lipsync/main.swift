@@ -187,6 +187,17 @@ if let path = value("--transcribe") {
         m.onToggle = { pressed += 1 }
         let panel = StatusPanel(model: m, wave: wave)
         panel.place()
+        // --white: 밝은 바탕에서 어떻게 보이는지 보려고 뒤에 흰 창을 깐다.
+        var backdrop: NSWindow?
+        if CommandLine.arguments.contains("--white") {
+            let b = NSWindow(contentRect: panel.frame, styleMask: .borderless, backing: .buffered, defer: false)
+            b.backgroundColor = .white
+            b.level = .floating
+            b.ignoresMouseEvents = true
+            b.orderFrontRegardless()
+            backdrop = b
+        }
+        _ = backdrop
         panel.orderFrontRegardless()
         let h = NSScreen.screens.first?.frame.height ?? 0
         let f = panel.frame
@@ -230,6 +241,83 @@ if let path = value("--transcribe") {
                 print("\(name): \(pressed > before ? "눌림" : "안 눌림") (마우스 무시 \(panel.ignoresMouseEvents), 내용 \(Int(panel.solid.width))x\(Int(panel.solid.height)), 마우스 \(NSEvent.mouseLocation), 창 \(panel.frame))")
             }
             CGWarpMouseCursorPosition(was)
+            exit(0)
+        }
+        // --press-shot: 입술을 한 번 누른 뒤의 모습을 찍는다. 누른 뒤에 남는 표시가 있는지 본다.
+        if CommandLine.arguments.contains("--press-shot") {
+            let was = CGEvent(source: nil)?.location ?? .zero
+            let p = CGPoint(x: f.midX, y: h - f.maxY + 36)
+            CGWarpMouseCursorPosition(p)
+            try? await Task.sleep(for: .seconds(0.4))
+            let src = CGEventSource(stateID: .hidSystemState)
+            for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+                let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: p, mouseButton: .left)
+                if type != .mouseMoved { e?.setIntegerValueField(.mouseEventClickState, value: 1) }
+                e?.post(tap: .cghidEventTap)
+                try? await Task.sleep(for: .seconds(0.15))
+            }
+            CGWarpMouseCursorPosition(was)
+            print("눌린 횟수 \(pressed)")
+            await shot("pressed-off")
+            m.mode = .listening; m.hearing = true
+            await shot("pressed-listening")
+            exit(0)
+        }
+        // --hover-stop: 정지 단추 위에 마우스를 실제처럼 끌어다 올려 두고, 도움말 풍선 같은 창이 따로 뜨는지 본다.
+        if CommandLine.arguments.contains("--hover-stop") {
+            m.mode = .working; m.hearing = true; m.task = "크롬에서 오늘 날씨 찾아 줘"
+            try? await Task.sleep(for: .seconds(0.6))
+            let s = panel.solid
+            let target = CGPoint(x: s.maxX - 28, y: h - f.maxY + 52)
+            let was = CGEvent(source: nil)?.location ?? .zero
+            let src = CGEventSource(stateID: .hidSystemState)
+            for i in 0...40 {
+                let p = CGPoint(x: target.x - 80 + Double(i) * 2, y: target.y + 40 - Double(i))
+                let e = CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left)
+                e?.setIntegerValueField(.mouseEventDeltaX, value: 2); e?.setIntegerValueField(.mouseEventDeltaY, value: -1)
+                e?.post(tap: .cghidEventTap)
+                try? await Task.sleep(for: .seconds(0.012))
+            }
+            for wait in [0.3, 1.5, 2.0] {
+                try? await Task.sleep(for: .seconds(wait))
+                let mine = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? [])
+                    .filter { ($0[kCGWindowOwnerPID as String] as? Int32) == getpid() }
+                print("창 \(mine.count)개:", mine.map { w -> String in
+                    let b = w[kCGWindowBounds as String] as? [String: Any] ?? [:]
+                    return "층 \(w[kCGWindowLayer as String] ?? "") \(b["Width"] ?? "")x\(b["Height"] ?? "")"
+                }.joined(separator: " / "), "마우스 무시 \(panel.ignoresMouseEvents)")
+            }
+            let t = Process()
+            t.executableURL = URL(filePath: "/usr/sbin/screencapture")
+            t.arguments = ["-x", "-R", "\(Int(f.minX)),\(Int(h - f.maxY)),\(Int(f.width)),140", "\(dir)/hover-stop.png"]
+            try? t.run(); t.waitUntilExit()
+            CGWarpMouseCursorPosition(was)
+            exit(0)
+        }
+        // --soak: 실제 앱처럼 화면 보기(우리 창을 뺀 캡처)를 켜고, 상태마다 시간을 두고 여러 장 찍는다.
+        if CommandLine.arguments.contains("--soak") {
+            @MainActor func burst(_ name: String, _ n: Int, noise: Bool = false) async {
+                for i in 0..<n {
+                    if noise { for _ in 0..<6 { wave.push(Float.random(in: 0.001...0.02), voiced: false); try? await Task.sleep(for: .seconds(0.04)) } }
+                    else { try? await Task.sleep(for: .seconds(0.25)) }
+                    let t = Process()
+                    t.executableURL = URL(filePath: "/usr/sbin/screencapture")
+                    t.arguments = ["-x", "-R", "\(Int(f.minX)),\(Int(h - f.maxY)),\(Int(f.width)),\(Int(140))", "\(dir)/\(name)-\(i).png"]
+                    try? t.run()
+                    t.waitUntilExit()
+                }
+            }
+            await burst("a-off-nocapture", 3)
+            let op = Operator()
+            _ = try? await op.eyes.shot(.main)
+            await burst("b-off-capture", 8)
+            m.mode = .listening; m.hearing = true
+            await burst("c-listening-silent", 8)
+            await burst("d-listening-noise", 8, noise: true)
+            m.mode = .working; m.task = "크롬에서 오늘 날씨 찾아 줘"
+            await burst("e-working", 4)
+            m.mode = .off; m.hearing = false; m.task = ""
+            await burst("f-off-again", 6)
             exit(0)
         }
         await shot("1-off")
