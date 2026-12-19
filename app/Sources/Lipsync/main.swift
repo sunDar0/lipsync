@@ -530,6 +530,43 @@ if let path = value("--transcribe") {
     }
     NSApplication.shared.setActivationPolicy(.accessory)
     NSApplication.shared.run()
+} else if let out = value("--fix-bubble") {
+    // 권한 알림 말풍선을 띄워 찍고, 단추와 글을 눌러 본다. 시스템 설정은 열지 않고 어느 화면을 열려 했는지만 적는다.
+    Task { @MainActor in
+        let bubble = Answer()
+        var opened = "", dismissed = 0
+        bubble.onDismiss = { dismissed += 1 }
+        let p = OnboardingModel.Permission.mic
+        let size = bubble.measure("마이크 권한이 꺼져 있습니다. 시스템 설정의 마이크 목록에서 Lipsync 를 켜 주세요.",
+                                  action: .init(label: "\(p.rawValue) 설정 열기") { opened = p.pane })
+        let at = CGPoint(x: 700, y: 300)
+        bubble.show(at: at, size: size)
+        try? await Task.sleep(for: .seconds(3.5))
+        let t = Process()
+        t.executableURL = URL(filePath: "/usr/sbin/screencapture")
+        t.arguments = ["-x", "-R", "\(Int(at.x)),\(Int(at.y)),\(Int(size.width)),\(Int(size.height))", out]
+        try? t.run()
+        t.waitUntilExit()
+        func press(_ x: CGFloat, _ y: CGFloat) async {
+            let was = CGEvent(source: nil)?.location ?? .zero
+            for kind in [CGEventType.leftMouseDown, .leftMouseUp] {
+                CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: .left)?.post(tap: .cghidEventTap)
+                try? await Task.sleep(for: .seconds(0.08))
+            }
+            CGWarpMouseCursorPosition(was)
+            try? await Task.sleep(for: .seconds(0.5))
+        }
+        print("크기 \(Int(size.width))x\(Int(size.height))")
+        // 글 자리: 닫히기만 한다.
+        await press(at.x + size.width / 2, at.y + 24)
+        print("글을 누름: 연 화면 '\(opened)', 닫힘 \(dismissed)")
+        // 단추 자리: 왼쪽 아래.
+        await press(at.x + 70, at.y + size.height - 30)
+        print("단추를 누름: 연 화면 '\(opened)', 닫힘 \(dismissed)")
+        exit(0)
+    }
+    NSApplication.shared.setActivationPolicy(.accessory)
+    NSApplication.shared.run()
 } else if let at = value("--quiet-spot") {
     // 답 말풍선을 둘 자리를 고르는 계산만 돌려 본다. 인자는 일한 자리 "x,y" 또는 "none".
     Task { @MainActor in

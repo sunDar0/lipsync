@@ -59,7 +59,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func float(_ text: String) {
         placing?.cancel()
         guard !text.isEmpty, probe == nil else { return bubble.close() }
-        let size = bubble.measure(text)
+        let fix = replyFix.flatMap { $0.text == text ? $0.permission : nil }
+        let size = bubble.measure(text, action: fix.map { p in .init(label: "\(p.rawValue) 설정 열기") { p.openSettings() } })
         let near = lastPoint.flatMap { $0.when > askedAt ? $0.at : nil }
         placing = Task { [weak self] in
             guard let self else { return }
@@ -769,7 +770,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem?.button?.image = image
     }
 
-    private func show(_ text: String) {
+    /// 지금 떠 있는 알림이 어느 권한을 켜면 풀리는지. 말풍선에 그 설정을 여는 단추를 단다.
+    private var replyFix: (text: String, permission: OnboardingModel.Permission)?
+
+    private func show(_ text: String, fix: OnboardingModel.Permission? = nil) {
+        replyFix = fix.map { (text, $0) }
         model.reply = text
         NSLog("%@", text)
         panel.orderFrontRegardless()
@@ -786,7 +791,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     ears.wantsEchoCancelling = filtersSpeakers
                     try await ears.start()
                     _ = try await op.observe()
-                } catch { show(error.localizedDescription) }
+                } catch { show(error.localizedDescription, fix: (error as? Failure)?.fix) }
             }
             refresh(speaking: false)
         }
@@ -799,7 +804,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         reply(false)
         stopping = false
         setBusy(false)
-        do { try brain.start(token: token) } catch { show(error.localizedDescription) }
+        do { try brain.start(token: token) } catch { show(error.localizedDescription, fix: (error as? Failure)?.fix) }
     }
 
     @objc private func reconnect() {
@@ -826,7 +831,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             try TokenStore.save(token)
             startBrain(token: token)
             show("토큰을 저장했습니다. 첫 명령에서 유효한지 확인됩니다.")
-        } catch { show(error.localizedDescription) }
+        } catch { show(error.localizedDescription, fix: (error as? Failure)?.fix) }
     }
 
     @objc private func deleteToken() {
@@ -899,7 +904,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Task {
             await ears.stop()
             ears.wantsEchoCancelling = filtersSpeakers
-            do { try await ears.start() } catch { show(error.localizedDescription) }
+            do { try await ears.start() } catch { show(error.localizedDescription, fix: (error as? Failure)?.fix) }
             refresh(speaking: false)
         }
     }
@@ -920,7 +925,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !touch { missing.append("손쉬운 사용") }
         if !screen { missing.append("화면 및 시스템 오디오 녹음") }
         if !missing.isEmpty {
-            show("시스템 설정 > 개인정보 보호 및 보안에서 \(missing.joined(separator: ", ")) 권한을 켠 뒤 앱을 다시 열어 주세요.")
+            show("\(missing.joined(separator: ", ")) 권한이 꺼져 있습니다. 시스템 설정에서 Lipsync 를 켠 뒤 앱을 다시 열어 주세요.", fix: touch ? .screen : .touch)
         }
     }
 

@@ -513,17 +513,20 @@ final class Answer {
     }
 
     private var text = ""
+    private var action: AnswerView.Action?
 
     /// 말풍선의 크기. 어디에 둘지 정하기 전에, 글이 다 나왔을 때의 크기로 잰다.
-    func measure(_ text: String) -> CGSize {
+    /// action 을 주면 글 아래에 단추를 하나 단다(예: 권한 설정 열기).
+    func measure(_ text: String, action: AnswerView.Action? = nil) -> CGSize {
         self.text = text
-        return NSHostingView(rootView: AnswerView(text: text, typed: false) {}).fittingSize
+        self.action = action
+        return NSHostingView(rootView: AnswerView(text: text, typed: false, action: action) {}).fittingSize
     }
 
     /// 왼쪽 위가 origin(화면 좌표, 위가 0)인 자리에 띄운다. 글은 한 글자씩 나온다.
     func show(at origin: CGPoint, size: CGSize) {
         guard let h = NSScreen.screens.first?.frame.height else { return }
-        window.contentView = NSHostingView(rootView: AnswerView(text: text) { [weak self] in self?.onDismiss() }
+        window.contentView = NSHostingView(rootView: AnswerView(text: text, action: action) { [weak self] in self?.onDismiss() }
             .frame(width: size.width, height: size.height, alignment: .topLeading))
         window.setContentSize(size)
         window.setFrameOrigin(.init(x: origin.x, y: h - origin.y - size.height))
@@ -537,12 +540,25 @@ struct AnswerView: View {
     let text: String
     /// 타자 치듯 한 글자씩 보여 준다. 크기를 잴 때는 끈다.
     var typed = true
+    /// 글 아래에 다는 단추. 누르면 일을 하고 말풍선을 닫는다.
+    struct Action { let label: String; let run: () -> Void }
+    var action: Action?
     let dismiss: () -> Void
     @State private var shown = 0
 
     var body: some View {
-        Text(typed ? String(text.prefix(shown)) : text).font(.system(size: 13.5, weight: .medium)).foregroundStyle(.white).lineLimit(14)
-            .frame(maxWidth: 360, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 9) {
+            Text(typed ? String(text.prefix(shown)) : text).font(.system(size: 13.5, weight: .medium)).foregroundStyle(.white).lineLimit(14)
+                .frame(maxWidth: 360, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+            if let action {
+                // 글쇠를 받지 않는 창에서는 시스템 단추가 회색으로 보인다. 직접 그린다.
+                Label(action.label, systemImage: "arrow.up.forward.app").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(.black)
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(.white, in: Capsule())
+                    .contentShape(Capsule())
+                    .onTapGesture { action.run(); dismiss() }
+            }
+        }
             .padding(.horizontal, 14).padding(.vertical, 10)
             .frame(minWidth: 30, minHeight: 36)
             // 긴 글을 읽는 곳이라 가장 진하게 둔다.

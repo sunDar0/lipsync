@@ -195,7 +195,7 @@ final class Lens: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
         if !running { try await start() }
         let deadline = Date().addingTimeInterval(2)
         while queue.sync(execute: { latest == nil }) {
-            guard Date() < deadline else { throw Failure("화면을 받지 못했습니다. 화면 기록 권한을 확인해 주세요.") }
+            guard Date() < deadline else { throw Failure("화면을 받지 못했습니다. 화면 및 시스템 오디오 녹음 권한을 확인해 주세요.", fix: .screen) }
             try await Task.sleep(for: .milliseconds(30))
         }
         return try queue.sync {
@@ -293,6 +293,8 @@ final class Lens: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
 
 struct Failure: LocalizedError {
     let message: String
-    init(_ message: String) { self.message = message }
+    /// 이 권한을 켜면 풀리는 문제일 때. 알릴 때 그 설정을 여는 단추를 함께 보여 준다.
+    var fix: OnboardingModel.Permission?
+    init(_ message: String, fix: OnboardingModel.Permission? = nil) { self.message = message; self.fix = fix }
     var errorDescription: String? { message }
 }

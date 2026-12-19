@@ -36,7 +36,7 @@ final class Ears {
     func start() async throws {
         guard !listening else { return }
         guard await AVCaptureDevice.requestAccess(for: .audio) else {
-            throw Failure("마이크 권한이 없습니다. 시스템 설정 > 개인정보 보호 및 보안 > 마이크에서 켜 주세요.")
+            throw Failure("마이크 권한이 꺼져 있습니다. 시스템 설정의 마이크 목록에서 Lipsync 를 켜 주세요.", fix: .mic)
         }
         let input = engine.inputNode
         cancelsEcho = enableEchoCancelling(input, on: wantsEchoCancelling)

@@ -24,6 +24,10 @@ final class OnboardingModel: ObservableObject {
             case .mic: "Privacy_Microphone"
             }
         }
+        /// 시스템 설정에서 이 권한을 켜는 화면을 연다.
+        func openSettings() {
+            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)")!)
+        }
         var granted: Bool {
             switch self {
             case .touch: AXIsProcessTrusted()
@@ -77,7 +81,7 @@ final class OnboardingModel: ObservableObject {
         }
     }
     func open(_ p: Permission) {
-        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?\(p.pane)")!)
+        p.openSettings()
     }
 
     func outcome(_ o: LoginTerminal.Outcome) {

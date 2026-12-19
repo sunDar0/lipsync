@@ -14,6 +14,8 @@ cp "$root/app/Info.plist" "$app/Contents/Info.plist"
 # 아이콘은 app/icon/lips.png 에서 scripts/make-icon.swift 로 만든 것이다. lips-bar.png 는 떠 있는 캐릭터가 쓰는 입술 그림이다.
 cp "$root/app/icon/lips-bar.png" "$app/Contents/Resources/lips-bar.png"
 cp "$root/app/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
+# DMG 창의 바탕 그림. 디스크에 따로 두면 숨김 파일을 보이게 해 둔 맥에서 그 폴더가 창에 보인다. 앱 안에 넣어 두고 가리킨다.
+swift "$root/scripts/make-dmg-background.swift" "$app/Contents/Resources/dmg-background.png"
 # 이 앱과, 실행 파일에 함께 들어간 패키지들의 라이선스. 설정 > 일반에서 열어 볼 수 있다.
 # Node 모듈의 라이선스는 brain/node_modules 의 각 폴더에 그대로 들어 있다.
 licenses="$app/Contents/Resources/licenses"
