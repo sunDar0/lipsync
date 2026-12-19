@@ -216,7 +216,9 @@ function open() {
   void read(session)
 }
 
-function say(text: string) {
+function say(raw: string) {
+  // 상태 바는 마크다운을 그리지 않는다. 굵게 표시가 새어 나오면 걷어 낸다.
+  const text = raw.replaceAll('**', '')
   answers.push(text)
   send({ t: 'say', text })
 }
@@ -265,12 +267,8 @@ async function read(current: Query) {
             handoff += `${text}\n`
             continue
           }
-          // 조작 직전에 새어 나온 영어 혼잣말일 수 있다. 뒤에 조작이 없을 때만 답으로 본다.
-          const korean = text.match(/[가-힣]/g)?.length ?? 0
-          const latin = text.match(/[a-z]/gi)?.length ?? 0
-          // 조작한 일의 답은 감독이 결과를 본 뒤에 내보낸다.
-          if (korean > latin && !work.acted()) say(text)
-          else held = text
+          // 답은 차례가 끝날 때 한 번만 내보낸다. 뒤에 조작이 이어지면 그 글은 시작을 알리는 말이나 혼잣말이라 버린다.
+          held = text
         }
       } else if (m.type === 'result') {
         unanswered = 0

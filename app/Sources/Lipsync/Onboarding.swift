@@ -299,6 +299,16 @@ final class OnboardingWindow: NSWindow {
         center()
     }
 
+    /// 창을 닫는 것도 처음 설정을 마친 것으로 본다. 다음에 다시 뜨지 않는다.
+    private var closed = false
+    override func close() {
+        super.close()
+        guard !closed else { return }
+        closed = true
+        model.stopWatching()
+        model.onFinish()
+    }
+
     /// 화면을 그림으로 남긴다(점검용).
     func snapshot(to url: URL) {
         let p = Process()

@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
+import Combine
 
 @MainActor
 final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -41,6 +42,32 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var answer: CheckedContinuation<Bool, Never>?
     private var lastEsc = Date.distantPast
     private var lastError = ""
+    private var replyWatch: AnyCancellable?
+    private var replyFade: Task<Void, Never>?
+
+    /// 답은 사용자가 읽을 만큼 보인 뒤에 치운다. 자리에 없을 때 나온 답은 돌아와서 볼 때까지 남겨 둔다.
+    private func fade(_ text: String) {
+        replyFade?.cancel()
+        // 되물은 말은 대답을 기다린다.
+        guard !text.isEmpty, probe == nil, !text.hasSuffix("?") else { return }
+        replyFade = Task { [weak self] in
+            let shown = Date()
+            var seen: Date?
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self, self.model.reply == text else { return }
+                // 일하는 중이거나 승인을 기다리는 동안에는 세지 않는다.
+                if self.busy || self.answer != nil { seen = nil; continue }
+                // 시킨 지 얼마 안 돼 나온 답은 보고 있다고 본다. 오래 걸린 일의 답은 마우스나 키보드를 쓸 때까지 기다린다.
+                if seen == nil, self.op.hands.userIdle < 5 || shown.timeIntervalSince(self.askedAt) < 120 { seen = Date() }
+                // 읽는 데 걸리는 시간: 짧은 답은 10초, 긴 답은 글자 수만큼 더.
+                if let seen, Date().timeIntervalSince(seen) > max(10, Double(text.count) / 8) {
+                    self.model.reply = ""
+                    return
+                }
+            }
+        }
+    }
 
     /// 점검 실행이면 메뉴와 토큰 없이 명령 하나를 처리하고 끝낸다.
     let probe: Probe?
@@ -176,12 +203,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         m.onFinish = { [weak self] in
             UserDefaults.standard.set(true, forKey: "onboarded")
-            self?.onboarding?.model.stopWatching()
-            self?.onboarding?.close()
+            let w = self?.onboarding
             self?.onboarding = nil
+            w?.close()
         }
         let w = OnboardingWindow(model: m)
         onboarding = w
+        // 다른 앱 뒤에 숨어 있다가 나중에 딸려 나오지 않게, 처음부터 맨 앞에 띄운다.
+        w.orderFrontRegardless()
         w.makeKeyAndOrderFront(nil)
         NSApp.activate()
     }
@@ -234,6 +263,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if self.speaks, self.probe == nil { self.speaker.say(text) }
         }
         voice.start()
+        replyWatch = model.$reply.removeDuplicates().sink { [weak self] text in self?.fade(text) }
         model.onStop = { [weak self] in self?.stopAll() }
         model.onResume = { [weak self] in self?.utterance("계속해", spoken: false) }
         model.onAnswer = { [weak self] ok in self?.reply(ok) }

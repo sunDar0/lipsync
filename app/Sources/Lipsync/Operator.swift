@@ -768,12 +768,18 @@ final class Operator {
         }
         onStep(summary(s))
         let declared = (s["risky"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        func bundle(of pid: pid_t?) -> String? { pid.flatMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier } }
+        /// 승인으로도 풀리지 않는 일이면 여기서 끝낸다.
+        func refuse(_ why: String?) throws {
+            if let why { throw Failure("차단됨: \(why)." + Guard.refusal) }
+        }
         switch s["action"] as? String {
         case "click":
             let right = s["button"] as? String == "right"
             var (p, label) = try await locate(s)
             let under = await elements.hit(p)
             let names = (under?.names ?? []) + writtenNear(s) + [label, s["name"] as? String ?? ""].filter { !$0.isEmpty }
+            try refuse(Guard.forbidden(click: names, bundle: bundle(of: under?.pid) ?? front?.bundleIdentifier ?? ""))
             if let risk = declared ?? (right ? nil : Guard.click(names: names, bundle: front?.bundleIdentifier ?? "")) {
                 try await confirm(risk)
                 // 승인을 기다리는 사이 화면이 바뀌었을 수 있다.
@@ -795,6 +801,7 @@ final class Operator {
             let path = s["path"] as? String ?? ""
             let item = try await elements.menuItem(pid: app.processIdentifier, path: path)
             guard item.enabled else { throw Failure("'\(item.path)' 메뉴는 지금 쓸 수 없습니다.") }
+            try refuse(Guard.forbidden(click: [item.path.components(separatedBy: " > ").last ?? ""], bundle: app.bundleIdentifier ?? ""))
             if let risk = declared ?? Guard.click(names: [item.path.components(separatedBy: " > ").last ?? ""], bundle: app.bundleIdentifier ?? "") {
                 try await confirm(risk)
             }
@@ -804,6 +811,7 @@ final class Operator {
             let text = s["text"] as? String ?? ""
             let bundle = front?.bundleIdentifier ?? ""
             if await elements.focusIsSecure() { throw Failure("비밀번호 입력란입니다. 사용자가 직접 입력해야 합니다.") }
+            try refuse(Guard.forbidden(text: text, bundle: bundle))
             if let risk = declared ?? Guard.text(text, bundle: bundle) { try await confirm(risk) }
             if !dryRun {
                 try await ready()
@@ -812,6 +820,7 @@ final class Operator {
             return "type \(text.count)자"
         case "key":
             let combo = Hands.parse(s["keys"] as? String ?? "")
+            try refuse(Guard.forbidden(key: Set(combo), bundle: front?.bundleIdentifier ?? ""))
             if let risk = declared ?? Guard.key(Set(combo), bundle: front?.bundleIdentifier ?? "") { try await confirm(risk) }
             if !dryRun { try await ready(); try await hands.press(combo) }
             return "key \(combo.joined(separator: "+"))"

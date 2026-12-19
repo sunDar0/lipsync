@@ -101,6 +101,16 @@ if let path = value("--transcribe") {
         exit(0)
     }
     app.run()
+} else if arguments.first == "--guard" {
+    // 막는 규칙만 확인한다: --guard click|text|key <글> <묶음 ID>
+    let (kind, text, bundle) = (arguments[safe: 1] ?? "", arguments[safe: 2] ?? "", arguments[safe: 3] ?? "")
+    let why = switch kind {
+    case "click": Guard.forbidden(click: [text], bundle: bundle)
+    case "key": Guard.forbidden(key: Set(text.split(separator: "+").map(String.init)), bundle: bundle)
+    default: Guard.forbidden(text: text, bundle: bundle)
+    }
+    print(why.map { "차단: \($0)" } ?? "통과")
+    exit(0)
 } else if let path = value("--look") {
     Task { @MainActor in
         do {
@@ -127,4 +137,8 @@ if let path = value("--transcribe") {
     app.delegate = controller
     // delegate 는 약한 참조라 실행 내내 붙잡아 둔다.
     withExtendedLifetime(controller) { app.run() }
+}
+
+extension Array {
+    subscript(safe i: Int) -> Element? { indices.contains(i) ? self[i] : nil }
 }
