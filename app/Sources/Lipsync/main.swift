@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 setvbuf(stdout, nil, _IOLBF, 0)
 let arguments = Array(CommandLine.arguments.dropFirst())
@@ -110,6 +111,23 @@ if let path = value("--transcribe") {
     default: Guard.forbidden(text: text, bundle: bundle)
     }
     print(why.map { "차단: \($0)" } ?? "통과")
+    exit(0)
+} else if let path = value("--lips-shot") {
+    // 입술이 벌어지는 단계와 꺼진 모습을 한 장에 그린다.
+    MainActor.assumeIsolated {
+        let row = HStack(spacing: 28) {
+            ForEach([0, 0.25, 0.5, 0.75, 1] as [CGFloat], id: \.self) { Lips(open: $0).frame(width: 150, height: 106) }
+            Lips(open: 0, lit: false).frame(width: 150, height: 106)
+            Lips(open: 0).frame(width: 38, height: 27)
+            Lips(open: 0, lit: false).frame(width: 38, height: 27)
+        }
+        .padding(40).background(Color(red: 0.10, green: 0.09, blue: 0.14))
+        let r = ImageRenderer(content: row)
+        r.scale = 2
+        if let tiff = r.nsImage?.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+            try? png.write(to: URL(filePath: path))
+        }
+    }
     exit(0)
 } else if let path = value("--look") {
     Task { @MainActor in

@@ -96,7 +96,11 @@ struct PanelView: View {
             }
             HStack(spacing: 10) {
                 Button(action: model.onToggle) {
-                    Label(status, systemImage: model.mode == .off ? "mic.slash.fill" : "mic.fill").foregroundStyle(tint)
+                    HStack(spacing: 8) {
+                        LipsView(wave: wave, mode: model.mode)
+                        Text(status).foregroundStyle(tint)
+                    }
+                    .contentShape(Rectangle())
                 }.buttonStyle(.plain).help("듣기 켜기/끄기 (\(Prefs.hotKeyLabel))")
                 if model.hearing { WaveView(wave: wave) }
                 if model.typing {
