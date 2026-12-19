@@ -31,6 +31,8 @@ for pkg in "$root/app/.build/checkouts"/*(/); do
 done
 cp -R "$root/brain/src" "$root/brain/package.json" "$root/brain/package-lock.json" "$app/Contents/Resources/brain/"
 (cd "$app/Contents/Resources/brain" && npm ci --omit=dev --silent)
+# 패키지에서 가져온 파일 가운데 읽기 전용인 것이 있다. 그대로 두면 설치한 뒤 "인터넷에서 받음" 표시를 뗄 때 그 파일들에서 거부된다.
+chmod -R u+w "$app"
 
 chain="$root/.signing/voice-pilot.keychain-db"
 security unlock-keychain -p "$(<"$root/.signing/password")" "$chain"
