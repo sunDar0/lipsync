@@ -31,6 +31,8 @@ final class Operator {
     private var touched: Display?
     /// 이번 조작 묶음을 사용자가 이미 승인했는지. 한 묶음에 두 번 묻지 않는다.
     private var cleared = false
+    /// 비서가 마지막으로 조작한 창.
+    private var myWindow: Int?
 
     struct Report {
         var text: String
@@ -121,6 +123,28 @@ final class Operator {
             throw Failure("앞쪽 앱이 '\(now.localizedName ?? "다른 앱")' 로 바뀌어서 멈췄다. 새 화면을 확인하고 원래 앱으로 돌아가 이어 간다.")
         }
     }
+
+    /// 사용자가 직접 눌렀으면 자리를 뺏지 않고 기다린다.
+    /// 비서가 쓰던 창을 그대로 쓰고 있으면 손을 뗄 때까지만, 다른 창으로 옮겨 갔으면 돌아오거나 말하거나 오래 입력이 없을 때까지.
+    private func standBy(mine: Int?, voice: Int) async throws -> String? {
+        let began = Date()
+        var away = false
+        while true {
+            try Task.checkCancellation()
+            if voiceCount != voice { return nil }
+            let elsewhere = frontWindow()?.id != mine
+            if elsewhere { away = true }
+            if !elsewhere, hands.userIdle > 1.5 { break }
+            if elsewhere, hands.userIdle > Self.awayLimit { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        guard away else { return nil }
+        let waited = Int(Date().timeIntervalSince(began))
+        return frontWindow()?.id == mine
+            ? "사용자가 다른 창을 직접 쓰다가 돌아왔다(\(waited)초 기다림). 새 화면에서 달라진 것을 확인하고 이어 간다."
+            : "사용자가 다른 창을 직접 쓰다가 \(Int(Self.awayLimit))초 동안 입력이 없었다(\(waited)초 기다림). 사용자가 쓰던 창과 적던 글은 건드리지 않고 이어 간다."
+    }
+    private static let awayLimit: TimeInterval = Double(ProcessInfo.processInfo.environment["MOONWALK_AWAY_SEC"] ?? "") ?? 30
 
     /// 사용자가 말하는 동안 손을 멈춘다. 말이 이어지면 늘어나고, 배경 소리에 묶이지 않게 8초를 넘기지 않는다.
     func hold() {
@@ -372,6 +396,8 @@ final class Operator {
         let voice = voiceCount
         actVoice = voice
         let before = frontWindow()?.id
+        // 조작과 조작 사이에 사용자가 다른 창으로 옮겨 갔으면, 비서의 창은 지난번에 쓰던 창이다.
+        var mine = hands.lastUserPress > seenAt ? (myWindow ?? before) : before
         let known = choices()
         let knownApp = scene.pid
         let wasWritten = canvas ? written : []
@@ -407,7 +433,12 @@ final class Operator {
                 if i < steps.count - 1 { await eyes.settle(quiet: 0.08, first: 0.08, limit: 0.5) }
                 trace(String(format: "%@: 실행 %.2f초, 대기 %.2f초", done, ran.timeIntervalSince(begin), Date().timeIntervalSince(ran)))
                 log.append("\(i + 1). 완료 \(done)")
-                seenApp = front?.processIdentifier
+                // 기다리기처럼 창을 바꿀 수 없는 단계 뒤에 앞 창이 달라졌으면 비서가 한 일이 아니다. 그대로 두어 다음 입력이 막히게 한다.
+                if !["wait", "point", "scroll"].contains(s["action"] as? String ?? "") {
+                    seenApp = front?.processIdentifier
+                    mine = frontWindow()?.id
+                    myWindow = mine
+                }
                 // 닫고 나면 탭과 창의 자리가 밀린다. 안 보고 이어 가면 엉뚱한 것을 닫는다.
                 if i < steps.count - 1, closes(s) {
                     log.append("\(i + 2)번부터 실행하지 않음: 닫은 뒤에는 자리가 바뀐다. 새 화면에서 다음 대상을 확인하고 이어 간다.")
@@ -429,7 +460,7 @@ final class Operator {
         }
         if hands.lastUserPress > seenAt {
             onStep("직접 쓰시는 동안 기다리는 중")
-            do { try await hands.yieldToUser(limit: 30) } catch let e as Failure { log.append(e.localizedDescription) }
+            if let fact = try await standBy(mine: mine, voice: voice) { log.append(fact) }
         }
         await eyes.settle()
         try Task.checkCancellation()
@@ -705,6 +736,10 @@ final class Operator {
     private func openApp(_ name: String) async throws -> String {
         guard let url = findApp(name) else { throw Failure("'\(name)' 앱을 찾지 못했습니다.") }
         if dryRun { return "open_app \(url.lastPathComponent)" }
+        // 사용자가 방금 직접 누른 창에서 앞자리를 뺏지 않는다.
+        if hands.lastUserPress > seenAt {
+            throw Failure("사용자가 직접 마우스나 키보드를 눌러서 멈췄다. 새 화면에서 달라진 것을 확인하고 이어 간다.")
+        }
         let config = NSWorkspace.OpenConfiguration()
         config.activates = true
         let app = try await NSWorkspace.shared.openApplication(at: url, configuration: config)
