@@ -18,6 +18,8 @@ export type FromApp =
   | { t: 'watched'; id: number; ok: boolean }
   | { t: 'note'; said: string; place?: Place }
   | { t: 'interrupt' }
+  | { t: 'began'; id: number }
+  | { t: 'permit'; what: string; allowed: string }
 
 export type ToApp =
   | { t: 'ready' }
@@ -31,6 +33,10 @@ export type ToApp =
   | { t: 'step'; text: string }
   | { t: 'call'; id: number; name: AppTool; args: unknown }
   | { t: 'error'; message: string; auth: boolean }
+  | { t: 'schedule'; next: number | null; count: number }
+  | { t: 'due'; id: number; text: string; what: string; level: string; allowed: string; late: number; force: boolean }
+  | { t: 'undue'; id: number }
+  | { t: 'permitted'; ok: boolean }
 
 export function send(message: ToApp): void {
   process.stdout.write(JSON.stringify(message) + '\n')

@@ -6,6 +6,7 @@ import * as history from './history.ts'
 import * as notes from './notes.ts'
 import { makeMacServer, startTurn, whenForgotten } from './tools.ts'
 import * as todos from './todos.ts'
+import * as schedule from './schedule.ts'
 import { webHooks, whenSearched } from './web.ts'
 import * as work from './work.ts'
 import { listen, send, settle, type Follow, type Place, type Screen } from './wire.ts'
@@ -120,6 +121,12 @@ function afterTurn(answer: string) {
       return
     }
     troubles = 0
+    // 사용자가 정한 시간이 다 됐으면 다음 차례를 시키지 않고 마무리하게 한다.
+    if (goal.until && Date.now() >= goal.until) {
+      todos.set(goal.id, { state: 'done' })
+      send({ t: 'continue', text: `[앱 알림] 사용자가 정한 시간이 다 돼서 계속하던 일을 끝낸다: ${goal.what}\n하던 것을 마무리하고(저장할 것은 저장) 그동안 한 것을 짧게 알린다. 방금 이미 마무리하고 알렸으면 (무시) 만 답한다.` })
+      return
+    }
     // 물어봤어도 사용자가 자리를 비웠을 수 있다. 기다려 보고 안전한 쪽으로 이어 간다.
     const asked = /\?\s*$/.test(answer)
     send({ t: 'continue', text: keepText(goal, asked ? ' 물어본 것에 대답이 없으니 돈이 들지 않고 되돌릴 수 있는 쪽으로 한다.' : ''), after: asked ? 60 : (goal.wait ?? 3) })
@@ -388,7 +395,7 @@ function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow,
   const body = `${carryOver}${done}${known}${have}${lessons}${plan}[지금] ${new Date().toLocaleString('sv-SE')}\n\n[${label}]\n${text}${gap}\n\n[현재 화면]\n${screen.text}`
   carryOver = ''
   const repeat = text.startsWith(KEEP_MARK)
-  if (!repeat) saids.push(fromApp ? text.split('\n')[0]!.slice(0, 120) : text)
+  if (!repeat) saids.push(fromApp ? text.split('\n')[0]!.slice(0, 360) : text)
   work.begin(repeat ? `(앱이 시킨 다음 차례) 계속하는 일: ${todos.keeping()?.what ?? ''}` : saids.join(' / '), app, repeat)
   inbox.push({
     type: 'user',
@@ -429,6 +436,10 @@ listen((m) => {
       void work.approval(m.what, m.text).then((ok) => send({ t: 'judged', ok, text: m.text }), () => send({ t: 'judged', ok: null, text: m.text }))
       return
     case 'watched': return todos.watched(m.id, m.ok ? 'done' : 'failed')
+    case 'began': return schedule.started(m.id)
+    case 'permit':
+      void work.permitted(m.what, m.allowed).then((ok) => send({ t: 'permitted', ok }), () => send({ t: 'permitted', ok: false }))
+      return
     case 'result': return settle(m)
     case 'note': return onNote(m.said, m.place)
     case 'forget':
@@ -446,4 +457,5 @@ listen((m) => {
       if (unanswered > 0) session.interrupt().catch((e) => console.error('중단 실패:', e))
   }
 })
+schedule.start()
 send({ t: 'ready' })

@@ -12,6 +12,26 @@ final class Brain {
         case step(String)
         case call(id: Int, name: String, args: [String: Any])
         case error(String, auth: Bool)
+        /// 걸어 둔 일정 가운데 가장 가까운 때와 개수.
+        case schedule(next: Double?, count: Int)
+        case due(Due)
+        case undue(Int)
+        case permitted(Bool)
+    }
+
+    /// 때가 된 일정. 언제 시작할지는 앱이 단계에 따라 정한다.
+    struct Due {
+        let id: Int
+        /// 시작할 때 두뇌에 그대로 돌려보낼 글.
+        let text: String
+        let what: String
+        let level: String
+        /// 일정을 걸 때 사용자가 미리 허락한 범위.
+        let allowed: String
+        /// 정한 때보다 몇 초 늦었는지.
+        let late: Double
+        /// 사용자가 지금 하라고 했다. 기다리지 않는다.
+        let force: Bool
     }
 
     static let home = URL.applicationSupportDirectory.appending(path: "Moonwalk")
@@ -115,6 +135,10 @@ final class Brain {
     }
     /// 승인을 기다리는 중에 들린 말이 승인인지 감독에게 묻는다.
     func judge(_ text: String, what: String) { send(["t": "judge", "text": text, "what": what]) }
+    /// 일정으로 걸린 일을 시작했다고 알린다. 두뇌가 다음 때로 넘긴다.
+    func began(_ id: Int) { send(["t": "began", "id": id]) }
+    /// 하려는 동작이 일정을 걸 때 미리 허락한 범위 안인지 감독에게 묻는다.
+    func permit(_ what: String, allowed: String) { send(["t": "permit", "what": what, "allowed": allowed]) }
     func forget() { send(["t": "forget"]) }
     func interrupt() { send(["t": "interrupt"]) }
     func result(id: Int, text: String, image: String?, error: Bool, place: [String: String]? = nil) {
@@ -144,6 +168,12 @@ final class Brain {
             onEvent(.todos((m["items"] as? [[String: Any]] ?? []).map { ($0["what"] as? String ?? "", $0["state"] as? String ?? "", $0["note"] as? String ?? "") }))
         case "continue": onEvent(.proceed(m["text"] as? String ?? "", after: (m["after"] as? NSNumber)?.doubleValue ?? 0.3))
         case "step": onEvent(.step(m["text"] as? String ?? ""))
+        case "schedule": onEvent(.schedule(next: (m["next"] as? NSNumber)?.doubleValue, count: m["count"] as? Int ?? 0))
+        case "due":
+            onEvent(.due(Due(id: m["id"] as? Int ?? 0, text: m["text"] as? String ?? "", what: m["what"] as? String ?? "", level: m["level"] as? String ?? "normal",
+                             allowed: m["allowed"] as? String ?? "", late: (m["late"] as? NSNumber)?.doubleValue ?? 0, force: m["force"] as? Bool ?? false)))
+        case "undue": onEvent(.undue(m["id"] as? Int ?? 0))
+        case "permitted": onEvent(.permitted(m["ok"] as? Bool ?? false))
         case "error": onEvent(.error(m["message"] as? String ?? "알 수 없는 오류", auth: m["auth"] as? Bool ?? false))
         case "call":
             onEvent(.call(id: m["id"] as? Int ?? 0, name: m["name"] as? String ?? "", args: m["args"] as? [String: Any] ?? [:]))

@@ -41,7 +41,7 @@ final class Hands {
             right ? (.rightMouseDown, .rightMouseUp, .right) : (.leftMouseDown, .leftMouseUp, .left)
         for i in 1...count {
             for type in [down, up] {
-                let e = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: p, mouseButton: button)
+                let e = mouse(type, p, button)
                 e?.setIntegerValueField(.mouseEventClickState, value: Int64(i))
                 post(e)
                 // 여기서 취소되면 버튼이 눌린 채 남으므로 취소와 무관하게 쉰다.
@@ -52,14 +52,14 @@ final class Hands {
 
     func drag(from a: CGPoint, to b: CGPoint) async throws {
         try await move(a)
-        post(CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: a, mouseButton: .left))
+        post(mouse(.leftMouseDown, a, .left))
         var last = a
-        defer { post(CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: last, mouseButton: .left)) }
+        defer { post(mouse(.leftMouseUp, last, .left)) }
         try await Task.sleep(for: .milliseconds(60))
         for i in 1...24 {
             let t = CGFloat(i) / 24
             last = CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
-            post(CGEvent(mouseEventSource: source, mouseType: .leftMouseDragged, mouseCursorPosition: last, mouseButton: .left))
+            post(mouse(.leftMouseDragged, last, .left))
             try await Task.sleep(for: .milliseconds(10))
         }
         try await Task.sleep(for: .milliseconds(60))
@@ -71,6 +71,7 @@ final class Hands {
         for _ in 0..<steps {
             let e = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2,
                             wheel1: Int32(dy / CGFloat(steps)), wheel2: Int32(dx / CGFloat(steps)), wheel3: 0)
+            e?.flags = []
             post(e)
             try await Task.sleep(for: .milliseconds(12))
         }
@@ -149,7 +150,7 @@ final class Hands {
     static func parse(_ keys: String) -> [String] {
         let alias = ["command": "cmd", "⌘": "cmd", "option": "alt", "opt": "alt", "⌥": "alt", "control": "ctrl", "⌃": "ctrl",
                      "⇧": "shift", "enter": "return", "escape": "esc", "backspace": "delete", "arrowup": "up", "arrowdown": "down",
-                     "arrowleft": "left", "arrowright": "right", "plus": "="]
+                     "arrowleft": "left", "arrowright": "right", "plus": "=", "minus": "-"]
         return keys.lowercased().split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces) }.map { alias[$0] ?? $0 }
     }
 
@@ -160,9 +161,17 @@ final class Hands {
         for i in 1...steps {
             let t = CGFloat(i) / CGFloat(steps)
             let at = CGPoint(x: from.x + (p.x - from.x) * t, y: from.y + (p.y - from.y) * t)
-            post(CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: at, mouseButton: .left))
+            post(mouse(.mouseMoved, at, .left))
             try await Task.sleep(for: .milliseconds(8))
         }
+    }
+
+    /// 마우스 입력을 만든다. 직전에 보낸 단축키의 cmd 나 shift 가 따라붙지 않게 보조 글쇠를 비운다.
+    /// 따라붙으면 누르기가 cmd+누르기가 되어, 뒤 창이 앞으로 오지 않고 끌기가 다른 동작이 된다.
+    private func mouse(_ type: CGEventType, _ p: CGPoint, _ button: CGMouseButton) -> CGEvent? {
+        let e = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: p, mouseButton: button)
+        e?.flags = []
+        return e
     }
 
     private func post(_ event: CGEvent?) {

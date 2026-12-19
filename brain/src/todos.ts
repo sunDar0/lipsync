@@ -16,6 +16,8 @@ export interface Todo {
   orders?: string[]
   /** keep 상태일 때 감독이 정한, 이 일을 잘한다는 기준. */
   aim?: string
+  /** keep 상태일 때 사용자가 정한 끝나는 때. */
+  until?: number
 }
 
 const NAMES: Record<State, string> = {
@@ -44,7 +46,7 @@ export function add(what: string, state: State, extra: Partial<Todo> = {}): Todo
   return t
 }
 
-export function set(id: number, patch: Partial<Pick<Todo, 'what' | 'state' | 'note' | 'watch' | 'wait' | 'orders'>>): Todo {
+export function set(id: number, patch: Partial<Pick<Todo, 'what' | 'state' | 'note' | 'watch' | 'wait' | 'orders' | 'until'>>): Todo {
   const t = items.find((i) => i.id === id)
   if (!t) throw new Error(`할 일 ${id} 이(가) 없다.`)
   Object.assign(t, patch, { at: Date.now() })
@@ -54,6 +56,15 @@ export function set(id: number, patch: Partial<Pick<Todo, 'what' | 'state' | 'no
 
 export const pending = () => items.filter(open)
 export const keeping = () => items.find((t) => t.state === 'keep')
+
+/** 계속하는 일에 마감이 있으면 지금 얼마나 남았는지. 조작 결과에 붙여 비서가 때를 알게 한다. */
+export function deadline(): string {
+  const t = keeping()
+  if (!t?.until) return ''
+  const left = Math.round((t.until - Date.now()) / 1000)
+  if (left <= 0) return '[마감 지남] 사용자가 정한 시간이 다 됐다. 새로 벌이지 말고 지금 하던 것만 마무리한 뒤(저장할 것은 저장) 결과를 알리고 끝낸다.'
+  return `[마감] ${left >= 90 ? `${Math.round(left / 60)}분` : `${left}초`} 남음`
+}
 
 export function watched(watch: number | null, state: State) {
   for (const t of items) if (t.state === 'watch' && (watch === null || t.watch === watch)) Object.assign(t, { state, at: Date.now() })
@@ -71,5 +82,5 @@ export function forgetFinished() {
 }
 
 export function text(list = items): string {
-  return list.map((t) => `[${t.id}] ${NAMES[t.state]}: ${t.what}${t.note ? ` (${t.note})` : ''}${t.orders?.length ? `\n    사용자가 덧붙인 지시: ${t.orders.join(' / ')}` : ''}${t.aim ? `\n    잘한다는 기준(감독이 정함): ${t.aim}` : ''}`).join('\n')
+  return list.map((t) => `[${t.id}] ${NAMES[t.state]}: ${t.what}${t.until ? ` (마감 ${new Date(t.until).toLocaleTimeString('sv-SE').slice(0, 5)})` : ''}${t.note ? ` (${t.note})` : ''}${t.orders?.length ? `\n    사용자가 덧붙인 지시: ${t.orders.join(' / ')}` : ''}${t.aim ? `\n    잘한다는 기준(감독이 정함): ${t.aim}` : ''}`).join('\n')
 }

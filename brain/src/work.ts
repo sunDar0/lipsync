@@ -193,6 +193,13 @@ export async function approval(what: string, heard: string): Promise<boolean | n
   return null
 }
 
+/** 일정으로 시작한 일에서, 하려는 동작이 사용자가 일정을 걸 때 미리 허락한 범위 안인지 감독이 정한다. */
+export async function permitted(what: string, allowed: string): Promise<boolean> {
+  const text = await advisor.ask([{ type: 'text', text: `[미리 허락]\n사용자가 일정을 걸 때 미리 허락한 범위: ${allowed}\n비서가 지금 하려는 동작: ${what}` }], 45)
+  console.error(`감독의 미리 허락 판단: ${text.slice(0, 200) || '(없음)'}`)
+  return /^\s*승인/.test(text)
+}
+
 /** 끝내려 할 때 감독의 판정을 받는다. 판정할 것이 없거나 한도를 넘겼으면 그대로 끝낸다. */
 export const finish: HookCallbackMatcher = {
   hooks: [

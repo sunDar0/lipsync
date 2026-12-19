@@ -4,6 +4,7 @@ import * as guides from './guides.ts'
 import * as notes from './notes.ts'
 import * as history from './history.ts'
 import * as work from './work.ts'
+import * as schedule from './schedule.ts'
 import * as todos from './todos.ts'
 import { callApp, send, type AppTool } from './wire.ts'
 
@@ -74,7 +75,7 @@ async function forward(name: AppTool, args: unknown) {
     if (r.place) note(history.placeLine(r.place))
   }
   const content: ({ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string })[] =
-    [{ type: 'text', text: [r.text, name === 'act' && work.planText(), r.place && notes.forPlace(r.place)].filter(Boolean).join('\n\n') }]
+    [{ type: 'text', text: [r.text, name === 'act' && work.planText(), name === 'act' && todos.deadline(), r.place && notes.forPlace(r.place)].filter(Boolean).join('\n\n') }]
   if (r.image) content.push({ type: 'image', data: r.image, mimeType: 'image/jpeg' })
   return { content, isError: r.error === true }
 }
@@ -200,8 +201,9 @@ export const makeMacServer = () => createSdkMcpServer({
         order: z.string().max(200).optional().describe('계속하는 동안 사용자가 새로 덧붙인 지시. 다음 차례에도 지킬 수 있게 무엇을 어떻게 바꾸는지 풀어서 적는다'),
         stuck: z.string().max(300).optional().describe('이번 차례에 지거나, 실패하거나, 막혀서 넘지 못한 것이 있을 때만 적는다. 무엇을 하다가 얼마나 모자랐는지, 무엇이 얼마나 채워지면 다시 올지. 적으면 감독이 살펴본다'),
         wait_sec: z.number().min(1).max(600).optional().describe('다음 차례까지 쉴 시간. 바로 할 일이 남았으면 1. 저절로 진행되는 것만 남고 그동안 할 일이 하나도 없을 때만 길게'),
+        for_min: z.number().min(0.2).max(1440).optional().describe('사용자가 "10분 동안"처럼 얼마 동안 하라고 했을 때만: 지금부터 몇 분 뒤에 끝낼지. 그때가 되면 앱이 마무리를 시킨다'),
       },
-      async ({ id, what, progress, order, stuck, wait_sec }) => {
+      async ({ id, what, progress, order, stuck, wait_sec, for_min }) => {
         // 처음 시작할 때 감독이 이 일을 잘한다는 것이 무엇인지 정한다. 비서는 그 기준으로 진전을 잰다.
         const fresh = id === undefined && !todos.keeping() && !!what
         const aim = fresh ? await work.aim(what!) : ''
@@ -210,9 +212,10 @@ export const makeMacServer = () => createSdkMcpServer({
           const patch = { state: 'keep' as const, ...(progress !== undefined && { note: progress }), wait: wait_sec ?? 3 }
           const now = todos.keeping()
           if (order) Object.assign(patch, { orders: [...(now?.orders ?? []), order].slice(-8) })
+          if (for_min) Object.assign(patch, { until: Date.now() + for_min * 60_000 })
           if (id !== undefined) todos.set(id, patch)
           else if (now) todos.set(now.id, { ...patch, ...(what && { what }) })
-          else if (what) todos.add(what, 'keep', { note: progress ?? '', wait: wait_sec ?? 3, ...(order && { orders: [order] }), ...(aim && { aim }) })
+          else if (what) todos.add(what, 'keep', { note: progress ?? '', wait: wait_sec ?? 3, ...(order && { orders: [order] }), ...(aim && { aim }), ...(for_min && { until: Date.now() + for_min * 60_000 }) })
           else throw new Error('처음 시작할 때는 what 이 있어야 한다.')
           work.record(`계속하는 일: ${what ?? ''} ${progress ?? ''} ${order ? `지시: ${order}` : ''} ${stuck ? `막힌 것: ${stuck}` : ''}`)
           if (fresh) work.keepStarted()
@@ -220,6 +223,58 @@ export const makeMacServer = () => createSdkMcpServer({
           return stuck ? '적었다. 막힌 것은 감독이 살펴본다. 답을 마치면 감독의 말이 온다.' : '적었다. 이번 차례를 마쳤으면 답을 마친다. 다음 차례는 앱이 시킨다.'
         })
       },
+    ),
+    tool(
+      'schedule',
+      '정해진 때에 시작할 일을 걸어 둔다. "10분 뒤에", "3시에", "매일 아침 10시에"처럼 시작하는 때를 말했을 때 쓴다. 때가 되면 앱이 그 일을 당신에게 다시 시킨다. "10분 동안"처럼 끝나는 때를 말한 것은 이것이 아니라 keep 의 for_min 이다.',
+      {
+        what: z.string().min(2).max(300).describe('그때 할 일. 그때의 당신은 지금 대화를 모르므로, 누구에게 무엇을 어디에 어떻게 하는지 혼자 읽어도 알 수 있게 적는다'),
+        after_min: z.number().min(0.1).max(60 * 24 * 30).optional().describe('지금부터 몇 분 뒤인지. "10분 뒤" 같은 말일 때'),
+        at: z.string().optional().describe('시각으로 말했을 때. "HH:MM"(오늘, 이미 지났으면 내일) 이나 "YYYY-MM-DD HH:MM". [지금]의 시각을 기준으로 정한다'),
+        repeat: z.enum(['none', 'daily', 'weekdays', 'weekly']).default('none'),
+        level: z.enum(['exact', 'urgent', 'normal', 'idle']).describe('때가 됐는데 사용자가 맥을 쓰는 중일 때 어떻게 할지. normal: 알리고 손을 뗄 때까지 기다린다(대부분). urgent: 늦으면 뜻이 없어지는 일. 알리고 지금 할지 묻는다. idle: 언제 해도 되는 일. 알리지 않고 자리가 빌 때 한다. exact: 쓰는 중이어도 그 시각에 시작해 화면을 가져간다. 사용자가 "정각에 꼭", "내가 뭘 하고 있든"처럼 직접 말했을 때만 고르고, 당신의 판단으로는 고르지 않는다'),
+        allowed: z.string().max(300).optional().describe('그 일에 보내기, 지우기, 값 치르기, 모아 둔 것 쓰기처럼 되돌릴 수 없는 동작이 들어 있고 사용자가 지금 그것을 시킨 것이면: 허락된 범위를 좁게 적는다(누구에게, 무엇을, 얼마까지). 그때 사용자가 자리에 없어도 이 범위 안에서는 실행된다'),
+      },
+      async ({ what, after_min, at, repeat, level, allowed }) => local(() => {
+        if ((after_min === undefined) === (at === undefined)) throw new Error('after_min 과 at 가운데 하나만 적는다.')
+        const when = after_min !== undefined ? Date.now() + after_min * 60_000 : schedule.parseAt(at!)
+        if (when < Date.now() - 1000) throw new Error('이미 지난 때다.')
+        const e = schedule.add(what, when, repeat, level, allowed ?? '')
+        work.record(`일정을 걺: ${schedule.line(e)}`)
+        return `걸어 두었다. 사용자에게 언제, 무엇을, 어느 단계로 걸었는지 한 문장으로 되말한다.\n${schedule.line(e)}`
+      }),
+    ),
+    tool(
+      'schedules',
+      '걸어 둔 일정을 모두 본다. 사용자가 일정을 묻거나, 고치거나 지울 일정의 번호를 찾을 때 쓴다.',
+      {},
+      async () => local(() => schedule.text() || '걸어 둔 일정이 없다.'),
+    ),
+    tool(
+      'reschedule',
+      '걸어 둔 일정을 고친다. 번호는 schedules 로 찾는다.',
+      {
+        id: z.number().int(),
+        how: z.enum(['cancel', 'skip_once', 'now', 'change']).describe('cancel: 없앤다. skip_once: 이번 한 번만 건너뛴다. now: 기다리던 것을 지금 시작한다. change: 아래 적은 것만 바꾼다'),
+        what: z.string().max(300).optional(),
+        at: z.string().optional().describe('"HH:MM" 이나 "YYYY-MM-DD HH:MM"'),
+        repeat: z.enum(['none', 'daily', 'weekdays', 'weekly']).optional(),
+        level: z.enum(['exact', 'urgent', 'normal', 'idle']).optional().describe('exact 는 사용자가 직접 말했을 때만'),
+        allowed: z.string().max(300).optional(),
+      },
+      async ({ id, how, what, at, repeat, level, allowed }) => local(() => {
+        if (how === 'cancel') return `없앴다: ${schedule.line(schedule.remove(id))}`
+        if (how === 'skip_once') {
+          const e = schedule.skip(id)
+          return e ? `이번은 건너뛴다. 다음: ${schedule.line(e)}` : '한 번뿐인 일정이라 없앴다.'
+        }
+        if (how === 'now') {
+          schedule.now(id)
+          return '지금 답을 마치면 앱이 곧바로 그 일을 시킨다. 여기서 직접 하지 않는다.'
+        }
+        const e = schedule.change(id, { ...(what && { what }), ...(at && { at: schedule.parseAt(at) }), ...(repeat && { repeat }), ...(level && { level }), ...(allowed !== undefined && { allowed }) })
+        return `고쳤다: ${schedule.line(e)}`
+      }),
     ),
     tool(
       'todo',

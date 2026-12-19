@@ -15,6 +15,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// 멈추라고 할 때까지 되풀이하는 일이 있다. 차례 사이에 쉬는 동안에도 멈출 수 있어야 한다.
     private var keeping: Bool { model.todos.contains { $0.state == "keep" } }
     private var probeTimeUp = false
+    /// 때가 됐지만 아직 시작하지 않은 일정. 사용자가 쓰는 중이거나 비서가 다른 일을 하는 중이라 기다린다.
+    private var dues: [Int: Task<Void, Never>] = [:]
+    /// 지금 하고 있는 일이 일정으로 시작된 것이면 그 일정.
+    private var running: Brain.Due?
+    /// 정각에 시작하려고 초를 세는 중인 일정. 사용자가 말리면 미룬다.
+    private var counting: Brain.Due?
+    private var nextDue: Date?
+    private var permit: CheckedContinuation<Bool, Never>?
     private lazy var panel = StatusPanel(model: model, wave: ears.wave)
     private lazy var ring = PointerRing()
     private lazy var note = Note()
@@ -128,7 +136,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func partial(_ text: String) {
         model.heard = text
-        if busy || keeping || answer != nil, !halted, Phrases.isStop(text) {
+        if busy || keeping || answer != nil || counting != nil, !halted, Phrases.isStop(text) {
             probe?.log("멈추라는 말로 들음: \(text)")
             halt()
             // 말이 끝내 확정되지 않아도 Claude 가 알 수 있게 한다.
@@ -149,6 +157,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         halted = true
         speaker.stop()
         reply(false)
+        postpone()
         tasks.values.forEach { $0.cancel() }
         proceeding?.cancel()
         if busy { stopping = true }
@@ -170,7 +179,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         probe?.log("들음: \(text)" + sinceVoice + (before.map { " (앞 말 \"\($0)\" 뒤 \(String(format: "%.1f", rest ?? 0))초)" } ?? ""))
         model.heard = text
         haltTimer?.cancel()
-        if !halted, Phrases.isStop(text), busy || keeping || answer != nil { halt() }
+        if !halted, Phrases.isStop(text), busy || keeping || answer != nil || counting != nil { halt() }
         // 승인을 기다리는 중에 들린 말은 대답인지 감독이 판단한다.
         if !halted, let what = model.question, answer != nil {
             probe?.log("승인 대답인지 감독에게 물음")
@@ -260,9 +269,22 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             reply(ok)
             // 거절하며 한 말에는 고칠 내용이 들어 있을 수 있다.
             if !ok { askClaude(text) }
+        case .schedule(let next, let count):
+            nextDue = next.map { Date(timeIntervalSince1970: $0) }
+            probe?.log("걸린 일정 \(count)개" + (nextDue.map { String(format: ", 다음은 %.0f초 뒤", $0.timeIntervalSinceNow) } ?? ""))
+        case .due(let d): onDue(d)
+        case .undue(let id):
+            dues[id]?.cancel()
+            dues[id] = nil
+        case .permitted(let ok):
+            permit?.resume(returning: ok)
+            permit = nil
         case .idle:
             stopping = false
             setBusy(false)
+            running = nil
+            // 점검 실행: 곧 시작할 일정이 있으면 그 일까지 본다.
+            if probe != nil, lastError.isEmpty, !dues.isEmpty || (nextDue.map { $0.timeIntervalSinceNow < 180 } ?? false) { return }
             // 계속하는 일을 정한 시간만큼 돌려 보는 점검이면 차례가 끝나도 그 시간까지 이어 간다.
             if let probe, probe.stopAfter != nil, keeping, !probeTimeUp, lastError.isEmpty { return }
             probe?.finish(lastError.isEmpty ? model.reply : lastError, failed: !lastError.isEmpty)
@@ -293,6 +315,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if auth, probe == nil { changeToken(reason: message) }
         case .exited:
             stopping = false
+            permit?.resume(returning: false)
+            permit = nil
             setBusy(false)
             show("두뇌가 멈췄습니다. 메뉴의 '다시 연결'을 눌러 주세요.")
             probe?.finish("두뇌가 종료됨", failed: true)
@@ -360,7 +384,61 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return t
     }
 
+    // MARK: - 일정
+
+    /// 때가 된 일정을 언제 시작할지 정한다. 자리가 비었으면 바로, 쓰는 중이면 단계에 따라.
+    private func onDue(_ d: Brain.Due) {
+        dues[d.id]?.cancel()
+        dues[d.id] = Task {
+            let inUse = { self.op.hands.userIdle < Operator.awayLimit }
+            probe?.log("일정 때가 됨(\(d.level)\(d.force ? ", 지금 하라고 함" : ""), 사용자 \(inUse() ? "쓰는 중" : "자리 비움")): \(d.what)")
+            var waitsForUser = !d.force
+            if !d.force {
+                switch d.level {
+                case "exact":
+                    waitsForUser = false
+                    if inUse() {
+                        counting = d
+                        announce("\(d.what), 5초 뒤에 시작합니다.")
+                        try? await Task.sleep(for: .seconds(5))
+                        counting = nil
+                    }
+                case "urgent":
+                    // 늦으면 뜻이 없을 수 있는 일이다. 쓰는 중이거나 이미 늦었으면 지금 할지 묻는다.
+                    if inUse() || d.late > 300 {
+                        let late = d.late > 300 ? " \(Int(d.late / 60))분 늦었습니다." : ""
+                        if !busy, answer == nil {
+                            if await ask("일정 시간입니다.\(late) \(d.what)") { waitsForUser = false }
+                        } else {
+                            announce("급한 일정 시간입니다.\(late) \(d.what). 하던 일이 끝나면 시작합니다.")
+                            waitsForUser = false
+                        }
+                    }
+                case "normal":
+                    if inUse() { announce("일정 시간입니다. \(d.what). 손을 떼시면 시작합니다.") }
+                default: break
+                }
+            }
+            // 비서가 하던 일은 끊지 않는다. 그 일이 끝난 뒤, 사용자의 자리를 뺏지 않을 때 시작한다.
+            while !Task.isCancelled, busy || answer != nil || (waitsForUser && inUse()) { try? await Task.sleep(for: .milliseconds(500)) }
+            guard !Task.isCancelled else { return }
+            dues[d.id] = nil
+            running = d
+            brain.began(d.id)
+            probe?.log("일정 시작: \(d.what)")
+            askClaude(d.text, fromApp: true)
+        }
+    }
+
+    /// 정각에 시작하려던 일정을 사용자가 말렸으면 없애지 않고, 손을 뗄 때까지 미룬다.
+    private func postpone() {
+        guard let d = counting else { return }
+        counting = nil
+        onDue(Brain.Due(id: d.id, text: d.text, what: d.what, level: "normal", allowed: d.allowed, late: d.late, force: false))
+    }
+
     func stopAll() {
+        postpone()
         speaker.stop()
         reply(false)
         tasks.values.forEach { $0.cancel() }
@@ -373,6 +451,15 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - 승인
 
     private func ask(_ what: String) async -> Bool {
+        // 일정으로 시작한 일이면 사용자가 자리에 없을 수 있다. 일정을 걸 때 미리 허락한 범위 안인지 감독이 먼저 본다.
+        if let allowed = running?.allowed, !allowed.isEmpty, permit == nil {
+            let ok = await withCheckedContinuation { c in
+                permit = c
+                brain.permit(what, allowed: allowed)
+            }
+            probe?.log("미리 허락한 범위인지 감독에게 물음: \(what) -> \(ok ? "범위 안" : "범위 밖")")
+            if ok { return true }
+        }
         if let probe {
             // 점검 실행: 승인하되, 환경 변수에 적은 낱말이 든 요청은 거절한다.
             let denied = ProcessInfo.processInfo.environment["MOONWALK_PROBE_DENY"].map { what.range(of: $0, options: .regularExpression) != nil } ?? false
