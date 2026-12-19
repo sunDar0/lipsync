@@ -121,7 +121,7 @@ final class Lens: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
         self.hidden = hidden
     }
 
-    private let queue = DispatchQueue(label: "moonwalk.eyes")
+    private let queue = DispatchQueue(label: "lipsync.eyes")
     private let context = CIContext(options: [.cacheIntermediates: false])
     private var stream: SCStream?
     private var latest: CVPixelBuffer?

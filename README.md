@@ -1,4 +1,4 @@
-# Moonwalk
+# Lipsync
 
 말로 시키면 화면을 보고 맥을 대신 조작하는 메뉴바 앱. 본인 전용.
 
@@ -9,7 +9,7 @@
 
 ## 만들기
 
-`scripts/build-app.sh` 를 실행하면 `dist/Moonwalk.app` 이 생긴다. Node.js 22 이상과 Xcode 명령줄 도구가 필요하다.
+`scripts/build-app.sh` 를 실행하면 `dist/Lipsync.app` 이 생긴다. Node.js 22 이상과 Xcode 명령줄 도구가 필요하다.
 서명용 인증서는 `.signing/` 에 만들어진다. 지우면 macOS 권한을 다시 허용해야 한다.
 
 ## 쓰기
@@ -36,7 +36,7 @@
 
 모르는 일은 익힌 사용법 → 앱 메뉴 전체 → 웹 검색 순서로 알아내고, 화면에서 성공을 확인한 방법만 저장한다.
 
-- 저장 위치: `~/Library/Application Support/Moonwalk/guides` (메뉴 > 익힌 사용법 보기). 마크다운이라 직접 고치거나 지울 수 있다.
+- 저장 위치: `~/Library/Application Support/Lipsync/guides` (메뉴 > 익힌 사용법 보기). 마크다운이라 직접 고치거나 지울 수 있다.
 - 말로 지우기: "세로쓰기 방법 배운 거 잊어버려"
 - 실제로 성공한 조작이 없거나 이메일·긴 숫자·비밀번호가 들어 있으면 저장하지 않는다.
 - 웹은 검색 결과에 나온 https 사이트만 읽는다. 검색어는 Anthropic 을 거쳐 검색 서비스로 전송된다.
@@ -60,7 +60,7 @@
   - 계속하는 일을 끝내려 하면, 사용자가 정말 전체를 그만두라고 했는지 감독에게 뜻을 묻는다.
 - 감독이 되돌려 보낸 뒤에는 비서도 그 일이 끝날 때까지 더 깊이 생각한다.
 - 말이 끊겨 들어와도 일을 나누지 않는다. 앞 말이 끝나고 몇 초 뒤에 시작된 말인지만 알려 주고, 이어지는 말인지는 비서가 정한다. 끝맺지 않은 말("~열고") 뒤에는 2초까지 더 기다렸다가 넘긴다.
-- 되돌려 보내는 횟수는 한 일에 6번까지다(`MOONWALK_MAX_RETURNS`). 사용량을 지키는 한도일 뿐 판단이 아니다. 생각 깊이는 `MOONWALK_EFFORT`, `MOONWALK_EFFORT_RETURNED`, `MOONWALK_ADVISOR_EFFORT` 로 바꾼다.
+- 되돌려 보내는 횟수는 한 일에 6번까지다(`LIPSYNC_MAX_RETURNS`). 사용량을 지키는 한도일 뿐 판단이 아니다. 생각 깊이는 `LIPSYNC_EFFORT`, `LIPSYNC_EFFORT_RETURNED`, `LIPSYNC_ADVISOR_EFFORT` 로 바꾼다.
 
 ## 목적에 맞게 판단하기
 
@@ -89,7 +89,7 @@
 
 시킨 말, 실행한 메뉴, 연 앱·파일·주소를 이 맥에 30일 동안 저장한다. 앱을 껐다 켜도 "어제 열었던 문서 다시 열어 줘"가 된다.
 
-- 저장 위치: `~/Library/Application Support/Moonwalk/history`, 날짜별 파일 (메뉴 > 작업 기록 보기)
+- 저장 위치: `~/Library/Application Support/Lipsync/history`, 날짜별 파일 (메뉴 > 작업 기록 보기)
 - 지우기: 메뉴 > 작업 기록 지우기, 또는 "오늘 기록 지워 줘"
 - 화면 그림, 입력한 글, 비서의 답은 저장하지 않는다. 다만 "○○라고 써 줘"처럼 말로 시킨 내용은 시킨 말에 남는다.
 - 이메일·긴 숫자·비밀번호는 가리고, 크롬 시크릿 창은 남기지 않는다. Safari 개인정보 보호 창은 구별하지 못한다.
@@ -113,4 +113,4 @@
 ## 점검
 
 앱 실행 파일에 `--do "시킬 일"` 을 주면 토큰 없이 이 맥의 Claude Code 로그인으로 한 번 실행한다.
-`--dry-run`(입력 안 함), `--do-audio 소리파일`(말한 것처럼 흘려 넣기), 환경 변수 `MOONWALK_BRAIN=brain/src/main.ts`(앱을 다시 만들지 않고 고친 두뇌로 실행), `--approve`(승인 자동), `--stop-after 초`, `--transcribe 소리파일`, `--look 그림파일`, `--mic-test 소리파일`(스피커로 틀고 소리 제거 효과 측정) 도 있다.
+`--dry-run`(입력 안 함), `--do-audio 소리파일`(말한 것처럼 흘려 넣기), 환경 변수 `LIPSYNC_BRAIN=brain/src/main.ts`(앱을 다시 만들지 않고 고친 두뇌로 실행), `--approve`(승인 자동), `--stop-after 초`, `--transcribe 소리파일`, `--look 그림파일`, `--mic-test 소리파일`(스피커로 틀고 소리 제거 효과 측정) 도 있다.

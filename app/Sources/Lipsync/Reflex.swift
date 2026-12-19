@@ -24,8 +24,8 @@ final class Reflex: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
     private var rules: [Rule]
     private let still: (area: CGRect, after: TimeInterval)?
     private let limit: TimeInterval
-    private let queue = DispatchQueue(label: "moonwalk.reflex", qos: .userInteractive)
-    private let hand = DispatchQueue(label: "moonwalk.reflex.hand", qos: .userInteractive)
+    private let queue = DispatchQueue(label: "lipsync.reflex", qos: .userInteractive)
+    private let hand = DispatchQueue(label: "lipsync.reflex.hand", qos: .userInteractive)
     private var stream: SCStream?
     private var whole = CGRect.zero
     private var began = Date()

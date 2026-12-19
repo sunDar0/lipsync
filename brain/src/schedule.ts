@@ -29,7 +29,7 @@ export const LEVELS: Record<Level, string> = {
 }
 const REPEATS: Record<Repeat, string> = { none: '한 번', daily: '매일', weekdays: '평일마다', weekly: '매주' }
 
-const folder = process.env.MOONWALK_GUIDES || join(homedir(), 'Library/Application Support/Moonwalk/guides')
+const folder = process.env.LIPSYNC_GUIDES || join(homedir(), 'Library/Application Support/Lipsync/guides')
 const file = join(folder, 'schedule.json')
 /** 이만큼 넘게 늦었으면 때를 놓친 것으로 본다. */
 const LATE_MS = 5 * 60 * 1000

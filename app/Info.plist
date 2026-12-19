@@ -3,8 +3,9 @@
 <plist version="1.0"><dict>
   <!-- 예전 이름이지만 바꾸면 저장한 토큰과 macOS 권한을 다시 받아야 한다. -->
   <key>CFBundleIdentifier</key><string>local.voicepilot</string>
-  <key>CFBundleName</key><string>Moonwalk</string>
-  <key>CFBundleExecutable</key><string>Moonwalk</string>
+  <key>CFBundleName</key><string>Lipsync</string>
+  <key>CFBundleDisplayName</key><string>립싱크</string>
+  <key>CFBundleExecutable</key><string>Lipsync</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.1.0</string>
   <key>CFBundleVersion</key><string>1</string>

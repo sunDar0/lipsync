@@ -6,7 +6,7 @@ import { join } from 'node:path'
  * 이 맥 밖으로 나간 것의 기록. 막는 대신 남겨서, 사용자가 나중에 무엇이 어디로 갔는지 볼 수 있게 한다.
  * 보낸 글의 내용은 남기지 않고 대상과 길이만 적는다.
  */
-const folder = join(process.env.MOONWALK_HISTORY || join(homedir(), 'Library/Application Support/Moonwalk/history'), 'outgoing')
+const folder = join(process.env.LIPSYNC_HISTORY || join(homedir(), 'Library/Application Support/Lipsync/history'), 'outgoing')
 const trustedFile = join(folder, 'trusted.json')
 const KEEP_DAYS = 30
 const day = (d = new Date()) => d.toLocaleDateString('sv-SE')

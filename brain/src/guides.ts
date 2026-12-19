@@ -19,7 +19,7 @@ export interface Guide {
 
 export type Draft = Pick<Guide, 'app' | 'title' | 'steps' | 'caution' | 'source'>
 
-const folder = process.env.MOONWALK_GUIDES || join(homedir(), 'Library/Application Support/Moonwalk/guides')
+const folder = process.env.LIPSYNC_GUIDES || join(homedir(), 'Library/Application Support/Lipsync/guides')
 const MAX_GUIDES = 300
 
 export const PRIVATE: [RegExp, string][] = [

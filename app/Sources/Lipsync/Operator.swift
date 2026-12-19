@@ -95,7 +95,7 @@ final class Operator {
 
     // MARK: - 가려 둔 창
 
-    private static let veilFile = URL(filePath: ProcessInfo.processInfo.environment["MOONWALK_GUIDES"] ?? Brain.guides.path).appending(path: "hidden.json")
+    private static let veilFile = URL(filePath: ProcessInfo.processInfo.environment["LIPSYNC_GUIDES"] ?? Brain.guides.path).appending(path: "hidden.json")
     /// 통째로 가린 프로그램. 묶음 이름 → 보여 줄 이름. 다시 켜도 남는다.
     private var veiledApps: [String: String] = (try? JSONDecoder().decode([String: String].self, from: Data(contentsOf: Operator.veilFile))) ?? [:]
     /// 하나만 가린 창. 창 번호 → 프로그램 이름. 그 창이 닫히면 끝난다.
@@ -206,7 +206,7 @@ final class Operator {
             ? "사용자가 다른 창을 직접 쓰다가 돌아왔다(\(waited)초 기다림). 새 화면에서 달라진 것을 확인하고 이어 간다."
             : "사용자가 다른 창을 직접 쓰다가 \(Int(Self.awayLimit))초 동안 입력이 없었다(\(waited)초 기다림). 사용자가 쓰던 창과 적던 글은 건드리지 않고 이어 간다."
     }
-    static let awayLimit: TimeInterval = Double(ProcessInfo.processInfo.environment["MOONWALK_AWAY_SEC"] ?? "") ?? 30
+    static let awayLimit: TimeInterval = Double(ProcessInfo.processInfo.environment["LIPSYNC_AWAY_SEC"] ?? "") ?? 30
 
     /// 사용자가 말하는 동안 손을 멈춘다. 말이 이어지면 늘어나고, 배경 소리에 묶이지 않게 8초를 넘기지 않는다.
     func hold() {

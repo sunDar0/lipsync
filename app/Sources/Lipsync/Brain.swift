@@ -36,7 +36,7 @@ final class Brain {
         let force: Bool
     }
 
-    static let home = URL.applicationSupportDirectory.appending(path: "Moonwalk")
+    static let home = URL.applicationSupportDirectory.appending(path: "Lipsync")
     /// 익힌 사용법이 쌓이는 곳.
     static let guides = home.appending(path: "guides")
     /// 시킨 말과 한 일이 30일 동안 남는 곳.
@@ -54,7 +54,7 @@ final class Brain {
         guard let node = ["/opt/homebrew/bin/node", "/usr/local/bin/node"].first(where: fm.isExecutableFile) else {
             throw Failure("Node.js 를 찾지 못했습니다.")
         }
-        let script = ProcessInfo.processInfo.environment["MOONWALK_BRAIN"].map { URL(filePath: $0) }
+        let script = ProcessInfo.processInfo.environment["LIPSYNC_BRAIN"].map { URL(filePath: $0) }
             ?? Bundle.main.resourceURL?.appending(path: "brain/src/main.ts")
         guard let script, fm.fileExists(atPath: script.path) else { throw Failure("두뇌 모듈을 찾지 못했습니다.") }
         let home = Self.home
@@ -67,8 +67,8 @@ final class Brain {
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
         env["CLAUDE_CODE_OAUTH_TOKEN"] = nil
         for k in env.keys where k == "CLAUDECODE" || k.hasPrefix("CLAUDE_CODE_") { env[k] = nil }
-        if env["MOONWALK_GUIDES"] == nil { env["MOONWALK_GUIDES"] = Self.guides.path }
-        if env["MOONWALK_HISTORY"] == nil { env["MOONWALK_HISTORY"] = Self.history.path }
+        if env["LIPSYNC_GUIDES"] == nil { env["LIPSYNC_GUIDES"] = Self.guides.path }
+        if env["LIPSYNC_HISTORY"] == nil { env["LIPSYNC_HISTORY"] = Self.history.path }
         if let token {
             env["CLAUDE_CODE_OAUTH_TOKEN"] = token
             env["CLAUDE_CONFIG_DIR"] = home.appending(path: "claude").path

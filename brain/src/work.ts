@@ -11,9 +11,9 @@ import { send } from './wire.ts'
  * 여기서는 아무것도 판단하지 않는다. 사실을 모으고, 감독의 말을 전할 뿐이다.
  */
 /** 감독이 되돌려 보낼 수 있는 횟수. 끝없이 되풀이해 사용량을 쓰지 않게 하는 한도다. */
-const MAX_RETURNS = Number(process.env.MOONWALK_MAX_RETURNS) || 6
+const MAX_RETURNS = Number(process.env.LIPSYNC_MAX_RETURNS) || 6
 /** 계속하는 일은 차례마다 묻지 않고 이만큼에 한 번 살핀다. */
-const KEEP_EVERY = Number(process.env.MOONWALK_KEEP_EVERY) || 1
+const KEEP_EVERY = Number(process.env.LIPSYNC_KEEP_EVERY) || 1
 
 let said = ''
 let app = ''

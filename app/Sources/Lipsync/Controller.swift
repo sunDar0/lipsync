@@ -512,7 +512,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if let probe {
             // 점검 실행: 승인하되, 환경 변수에 적은 낱말이 든 요청은 거절한다.
-            let denied = ProcessInfo.processInfo.environment["MOONWALK_PROBE_DENY"].map { what.range(of: $0, options: .regularExpression) != nil } ?? false
+            let denied = ProcessInfo.processInfo.environment["LIPSYNC_PROBE_DENY"].map { what.range(of: $0, options: .regularExpression) != nil } ?? false
             let ok = probe.approve && !denied
             probe.log("승인 요청: \(what) -> \(ok ? "승인" : "거절")")
             return ok
@@ -551,7 +551,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .working: "cursorarrow.motionlines"
         case .speaking: "speaker.wave.2.fill"
         }
-        statusItem?.button?.image = NSImage(systemSymbolName: icon, accessibilityDescription: "Moonwalk")
+        statusItem?.button?.image = NSImage(systemSymbolName: icon, accessibilityDescription: "Lipsync")
     }
 
     private func show(_ text: String) {

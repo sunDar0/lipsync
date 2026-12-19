@@ -18,12 +18,12 @@ final class Voice {
         var groups: [Group] = []
     }
 
-    private static let file = URL(filePath: ProcessInfo.processInfo.environment["MOONWALK_GUIDES"] ?? Brain.guides.path).appending(path: "voice.json")
+    private static let file = URL(filePath: ProcessInfo.processInfo.environment["LIPSYNC_GUIDES"] ?? Brain.guides.path).appending(path: "voice.json")
     private static func number(_ key: String, _ fallback: Double) -> Double { ProcessInfo.processInfo.environment[key].flatMap(Double.init) ?? fallback }
     /// 이만큼 일을 시킨 뒤에 주인을 정한다.
-    private static let need = Int(number("MOONWALK_VOICE_AFTER", 20))
+    private static let need = Int(number("LIPSYNC_VOICE_AFTER", 20))
     /// 주인 목소리와 이보다 멀면 다른 사람으로 본다.
-    private static let limit = Float(number("MOONWALK_VOICE_LIMIT", 0.45))
+    private static let limit = Float(number("LIPSYNC_VOICE_LIMIT", 0.45))
     /// 이보다 짧은 말은 누구 목소리인지 가리기 어려워 그대로 받는다.
     private static let shortest = 1.0
 

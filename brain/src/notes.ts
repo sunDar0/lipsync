@@ -12,7 +12,7 @@ export const KINDS = ['무엇인가', '목적', '돌아가는 방식', '표시',
 export type Kind = (typeof KINDS)[number]
 interface Note { app: string; items: { kind: Kind; text: string }[] }
 
-const folder = join(process.env.MOONWALK_GUIDES || join(homedir(), 'Library/Application Support/Moonwalk/guides'), 'programs')
+const folder = join(process.env.LIPSYNC_GUIDES || join(homedir(), 'Library/Application Support/Lipsync/guides'), 'programs')
 const MAX_ITEMS = 80
 
 const key = (s: string) => s.normalize('NFC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')

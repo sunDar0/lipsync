@@ -33,7 +33,7 @@ let changed = false
 let epoch = 0
 let passEpoch = 0
 
-const folder = join(process.env.MOONWALK_GUIDES || join(homedir(), 'Library/Application Support/Moonwalk/guides'), 'journals')
+const folder = join(process.env.LIPSYNC_GUIDES || join(homedir(), 'Library/Application Support/Lipsync/guides'), 'journals')
 const file = (app: string) => join(folder, `${app.normalize('NFC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '') || 'unknown'}.json`)
 
 /** 새 일을 시작한다. keep 은 여러 날에 걸쳐 이어지는 일이라 지난 일지를 이어 쓴다. */

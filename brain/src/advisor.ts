@@ -9,10 +9,10 @@ import { callApp, send } from './wire.ts'
  * 깊이 생각하는 감독. 조작하는 비서는 빠르게 움직이고, 뜻을 헤아리고 결과를 판정하는 일은 감독이 한다.
  * 코드가 낱말이나 횟수로 가르던 판단을 모두 여기로 옮겼다.
  */
-const MODEL = process.env.MOONWALK_ADVISOR_MODEL || process.env.MOONWALK_MODEL || 'claude-opus-5-5'
-const EFFORT = (process.env.MOONWALK_ADVISOR_EFFORT || 'medium') as 'low' | 'medium' | 'high'
+const MODEL = process.env.LIPSYNC_ADVISOR_MODEL || process.env.LIPSYNC_MODEL || 'claude-opus-5-5'
+const EFFORT = (process.env.LIPSYNC_ADVISOR_EFFORT || 'medium') as 'low' | 'medium' | 'high'
 /** 화면 그림이 쌓이면 느려지므로 이만큼 물으면 새 대화로 바꾼다. */
-const MAX_ASKS = Number(process.env.MOONWALK_ADVISOR_MAX_ASKS) || 12
+const MAX_ASKS = Number(process.env.LIPSYNC_ADVISOR_MAX_ASKS) || 12
 
 type Block = { type: 'text'; text: string } | { type: 'image'; source: { type: 'base64'; media_type: 'image/jpeg'; data: string } }
 

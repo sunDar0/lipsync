@@ -11,16 +11,16 @@ import { webHooks, whenSearched } from './web.ts'
 import * as work from './work.ts'
 import { listen, send, settle, type Follow, type Place, type Screen } from './wire.ts'
 
-const MODEL = process.env.MOONWALK_MODEL || 'claude-opus-5-5'
+const MODEL = process.env.LIPSYNC_MODEL || 'claude-opus-5-5'
 type Effort = 'low' | 'medium' | 'high'
 // 조작은 빠르게 한다. 깊이 생각할 일은 감독이 맡고, 감독이 되돌려 보낸 뒤에는 비서도 더 깊이 생각한다.
 /** 한 차례에 모델이 주고받을 수 있는 횟수. 판단이 아니라 사용량을 지키는 한도다. */
-const MAX_TURNS = Number(process.env.MOONWALK_MAX_TURNS) || 100
-const EFFORT = (process.env.MOONWALK_EFFORT || 'low') as Effort
-const EFFORT_AFTER_RETURN = (process.env.MOONWALK_EFFORT_RETURNED || 'medium') as Effort
+const MAX_TURNS = Number(process.env.LIPSYNC_MAX_TURNS) || 100
+const EFFORT = (process.env.LIPSYNC_EFFORT || 'low') as Effort
+const EFFORT_AFTER_RETURN = (process.env.LIPSYNC_EFFORT_RETURNED || 'medium') as Effort
 let deeper = false
 // 화면 이미지가 쌓이면 느려지고 사용량이 늘어, 이만큼 쌓이면 쉬는 틈에 새 세션으로 바꾼다.
-const MAX_IMAGES = Number(process.env.MOONWALK_MAX_IMAGES) || 40
+const MAX_IMAGES = Number(process.env.LIPSYNC_MAX_IMAGES) || 40
 const MEMORY_TURNS = 15
 
 /** 실행 중에도 새 메시지를 밀어 넣을 수 있는 입력 흐름. */

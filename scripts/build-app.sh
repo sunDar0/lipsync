@@ -1,15 +1,15 @@
 #!/bin/zsh
-# Moonwalk.app 을 dist/ 에 만든다.
+# Lipsync.app 을 dist/ 에 만든다.
 set -euo pipefail
 root="${0:A:h:h}"
 "$root/scripts/make-signing-cert.sh"
 (cd "$root/brain" && npm ci --silent && npm run --silent check)
 (cd "$root/app" && swift build -c release)
 
-app="$root/dist/Moonwalk.app"
+app="$root/dist/Lipsync.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/brain"
-cp "$root/app/.build/release/Moonwalk" "$app/Contents/MacOS/Moonwalk"
+cp "$root/app/.build/release/Lipsync" "$app/Contents/MacOS/Lipsync"
 cp "$root/app/Info.plist" "$app/Contents/Info.plist"
 cp -R "$root/brain/src" "$root/brain/package.json" "$root/brain/package-lock.json" "$app/Contents/Resources/brain/"
 (cd "$app/Contents/Resources/brain" && npm ci --omit=dev --silent)
