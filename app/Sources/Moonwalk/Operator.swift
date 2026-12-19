@@ -445,13 +445,18 @@ final class Operator {
                     break
                 }
                 // 누른 자리가 다른 창이어서 앞 창이 바뀌었으면, 모델이 보지 못한 창에 이어서 입력하게 된다.
-                // 누르기가 새로 띄운 창(대화 상자, 팝업)은 모델이 알고 연 것이라 막지 않는다.
-                if i < steps.count - 1, s["action"] as? String == "click", let held, let now = frontWindow(), now.id != held.id, open.contains(now.id) {
+                // 누르기가 새로 띄운 창(대화 상자, 팝업)이나, 앞 창이 닫혀서 드러난 창은 모델이 알고 한 것이라 막지 않는다.
+                if i < steps.count - 1, s["action"] as? String == "click", let held, let now = frontWindow(), now.id != held.id, open.contains(now.id),
+                   windows().contains(where: { $0.id == held.id }) {
                     log.append("\(i + 2)번부터 실행하지 않음: 방금 누르기로 앞 창이 '\(held.title)' 에서 '\(now.title)' (으)로 바뀌었다. 새 화면에서 어느 창인지 확인하고 이어 간다.")
                     break
                 }
             } catch is CancellationError {
                 throw CancellationError()
+            } catch is Moved where i > 0 {
+                // 앞 단계가 화면을 바꿔서 누르지 않은 것이다. 잘못된 것은 없으니 실패로 적지 않는다.
+                log.append("\(i + 1)번부터 실행하지 않음: 앞 단계로 그 자리의 화면이 바뀌었다. 새 화면을 보고 다음을 정한다.")
+                break
             } catch {
                 log.append("\(i + 1). 실패: \(error.localizedDescription)")
                 failed = true
@@ -497,6 +502,11 @@ final class Operator {
     private func center(of d: Display) -> CGPoint {
         let r = windows().first { Display.holding($0.frame) == d }?.frame.intersection(d.bounds) ?? d.bounds
         return CGPoint(x: r.midX, y: r.midY)
+    }
+
+    /// 누르려던 자리의 모습이 모델이 본 것과 달라졌다.
+    private struct Moved: LocalizedError {
+        var errorDescription: String? { "그 자리의 화면이 바뀌었습니다. 새 화면을 보고 다시 정한다." }
     }
 
     // MARK: - 한 단계
@@ -675,7 +685,7 @@ final class Operator {
                 still = false
             }
             if !still {
-                throw Failure("그 자리의 화면이 바뀌었습니다. 새 화면을 보고 다시 정한다.")
+                throw Moved()
             }
         }
         if strict, scene.pid != 0, let under = await elements.hit(p), under.pid != scene.pid, under.pid != getpid() {
