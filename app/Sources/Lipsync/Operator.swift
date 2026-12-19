@@ -35,6 +35,8 @@ final class Operator {
     private var approved: [String] = []
     /// 비서가 마지막으로 조작한 창.
     private var myWindow: Int?
+    /// 비서가 마지막으로 화면을 조작한 때.
+    private(set) var actedAt = Date.distantPast
 
     struct Report {
         var text: String
@@ -113,6 +115,72 @@ final class Operator {
         let all = veiledApps.values.sorted().map { "\($0) 전체" } + veiledWindows.values.sorted().map { "\($0) 의 창 하나" }
         return all.isEmpty ? "지금 가려 둔 것은 없다." : "지금 가려 둔 것: " + all.joined(separator: ", ")
     }
+
+    /// 답을 띄울 자리를 고른다. 일하던 창이 화면을 다 채우지 않으면 그 창을 가리지 않게 창 바로 옆에 두고,
+    /// 화면을 채운 창이면 마지막으로 일한 자리(near, 없으면 마우스)에서 말풍선이 나오게 한다. 돌려주는 것은 왼쪽 위 좌표다.
+    func quietSpot(for size: CGSize, near: CGPoint?, avoiding busy: [CGRect]) async -> CGPoint {
+        let display = near.flatMap { Display.containing($0) } ?? shot?.display ?? frontDisplay()
+        let b = display.bounds
+        let fallback = CGPoint(x: b.midX - size.width / 2, y: b.minY + 150)
+        guard let image = try? await eyes.shot(display).image else { return fallback }
+        // 작은 흑백 그림으로 줄여, 칸마다 이웃과의 밝기 차이를 모은다. 차이가 클수록 무언가 그려진 곳이다.
+        let w = 240, h = max(1, Int(240 * b.height / b.width))
+        var gray = [UInt8](repeating: 0, count: w * h)
+        guard let ctx = CGContext(data: &gray, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(),
+                                  bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return fallback }
+        ctx.interpolationQuality = .low
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        // 누적 합으로 네모 안의 합을 바로 구한다. 비트맵은 아래가 0 번 줄이라 위아래를 뒤집어 읽는다.
+        var sum = [Int](repeating: 0, count: (w + 1) * (h + 1))
+        for y in 0..<h {
+            var row = 0
+            for x in 0..<w {
+                let v = Int(gray[(h - 1 - y) * w + x])
+                let right = x + 1 < w ? Int(gray[(h - 1 - y) * w + x + 1]) : v
+                let below = y + 1 < h ? Int(gray[(h - 2 - y) * w + x]) : v
+                row += abs(v - right) + abs(v - below)
+                sum[(y + 1) * (w + 1) + x + 1] = sum[y * (w + 1) + x + 1] + row
+            }
+        }
+        let sx = CGFloat(w) / b.width, sy = CGFloat(h) / b.height
+        func clutter(_ r: CGRect) -> Double {
+            let x0 = max(0, Int((r.minX - b.minX) * sx)), x1 = min(w, Int((r.maxX - b.minX) * sx) + 1)
+            let y0 = max(0, Int((r.minY - b.minY) * sy)), y1 = min(h, Int((r.maxY - b.minY) * sy) + 1)
+            guard x1 > x0, y1 > y0 else { return .infinity }
+            let total = sum[y1 * (w + 1) + x1] - sum[y0 * (w + 1) + x1] - sum[y1 * (w + 1) + x0] + sum[y0 * (w + 1) + x0]
+            return Double(total) / Double((x1 - x0) * (y1 - y0))
+        }
+        let room = CGRect(x: b.minX + 8, y: b.minY + 34, width: b.width - 16, height: b.height - 42)
+        let pointer = CGEvent(source: nil)?.location
+        let anchor = near ?? pointer.flatMap { b.contains($0) ? $0 : nil } ?? CGPoint(x: b.midX, y: b.minY + b.height * 0.3)
+        /// 네모(around)의 네 옆에 붙인 자리 가운데, 화면 안에 들어가고 그려진 것이 가장 적은 곳.
+        func beside(_ around: CGRect, gap: CGFloat) -> CGPoint? {
+            // 일한 자리 높이에 맞추되, 그 네모의 옆을 벗어나지 않게 한다.
+            let ay = min(max(anchor.y, around.minY + size.height / 2), max(around.maxY - size.height / 2, around.minY + size.height / 2))
+            let ax = min(max(anchor.x, around.minX), around.maxX)
+            let y = min(max(ay - size.height / 2, room.minY), room.maxY - size.height)
+            let x = min(max(ax - size.width / 2, room.minX), room.maxX - size.width)
+            // 오른쪽, 왼쪽, 아래, 위 차례로 조금씩 덜 좋게 친다.
+            let spots = [CGPoint(x: around.maxX + gap, y: y), CGPoint(x: around.minX - gap - size.width, y: y),
+                         CGPoint(x: x, y: around.maxY + gap), CGPoint(x: x, y: around.minY - gap - size.height)]
+            var found: CGPoint?, score = Double.infinity
+            for (n, p) in spots.enumerated() {
+                let r = CGRect(origin: p, size: size)
+                guard room.contains(r), !r.intersects(around), !busy.contains(where: r.intersects) else { continue }
+                let s = clutter(r) + Double(n) * 0.6
+                if s < score { (found, score) = (p, s) }
+            }
+            return found
+        }
+        if let win = windows().first(where: { $0.id == myWindow })?.frame.intersection(b), !win.isEmpty,
+           win.width * win.height < b.width * b.height * 0.7, let p = beside(win, gap: 6) { return p }
+        // 화면을 채운 창이거나 창 옆에 자리가 없다. 일한 자리 바로 옆에서 나오게 한다.
+        if let p = beside(CGRect(x: anchor.x - 14, y: anchor.y - 14, width: 28, height: 28), gap: 4) { return p }
+        return fallback
+    }
+
+    /// 점검용: 지금 앞에 있는 창을 일하던 창으로 삼는다.
+    func claimFront() { myWindow = frontWindow()?.id }
 
     /// 지금 가려 둔 것. 설정 창이 보여 준다.
     var veiled: [(key: String, name: String, whole: Bool)] {
@@ -516,6 +584,7 @@ final class Operator {
                     seenApp = front?.processIdentifier
                     mine = frontWindow()?.id
                     myWindow = mine
+                    actedAt = Date()
                 }
                 // 닫고 나면 탭과 창의 자리가 밀린다. 안 보고 이어 가면 엉뚱한 것을 닫는다.
                 if i < steps.count - 1, closes(s) {

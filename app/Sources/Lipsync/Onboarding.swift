@@ -269,7 +269,7 @@ struct OnboardingView: View {
                 }
             }
             .font(.system(size: 13)).padding(.top, 16)
-            Text("상태 바가 화면 아래에 떠 있습니다. 들은 말과 지금 하는 일이 거기에 보입니다.")
+            Text("화면 위 가운데에 입술 캐릭터가 떠 있습니다. 들은 말과 지금 하는 일이 그 아래에 보입니다.")
                 .font(.system(size: 12)).foregroundStyle(.secondary).padding(.top, 10)
         }
     }

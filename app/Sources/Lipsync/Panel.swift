@@ -6,6 +6,8 @@ final class PanelModel: ObservableObject {
     enum Mode { case off, listening, working, speaking }
     @Published var mode = Mode.off
     @Published var heard = ""
+    /// 비서가 받아들여 하고 있는 일. 들은 말 가운데 실제로 손을 댄 것만 들어온다.
+    @Published var task = ""
     @Published var reply = ""
     /// 지금 하고 있는 단계.
     @Published var step = ""
@@ -17,6 +19,8 @@ final class PanelModel: ObservableObject {
     @Published var question: String?
     @Published var draft = ""
     @Published var typing = false
+    /// 지금 그려진 내용의 크기. 창은 이보다 크고, 나머지는 비어 있어 눌리지 않는다.
+    var solid = CGSize.zero
     var onStop: () -> Void = {}
     var onResume: () -> Void = {}
     var onAnswer: (Bool) -> Void = { _ in }
@@ -62,10 +66,15 @@ struct WaveView: View {
     }
 }
 
+/// 화면 위 가운데에 떠 있는 캐릭터와 그 아래의 알약. 캐릭터의 모양으로 상태를, 알약으로 지금 하는 일을 알린다.
 struct PanelView: View {
     @ObservedObject var model: PanelModel
     let wave: Wave
     @FocusState private var focus: Bool
+    /// 방금 바뀐 단계. 알약에 잠깐 보였다가 시킨 일로 돌아간다.
+    @State private var passing: String?
+    /// 지금 들리고 있는 말. 말이 그치면 곧 사라진다.
+    @State private var live: String?
 
     private var status: String {
         switch model.mode {
@@ -75,108 +84,188 @@ struct PanelView: View {
         case .speaking: "말하는 중"
         }
     }
+    private var keeping: Bool { model.todos.contains { $0.state == "keep" } }
+    private var paused: Bool { model.todos.contains { $0.state == "paused" } }
+    /// 알약에 적을 한 줄. 꺼져 있으면 알약을 감춘다.
+    private var line: String? {
+        switch model.mode {
+        case .off: paused ? "멈춰 둔 일이 있어요" : nil
+        // 듣기만 하고 있을 때는 알약을 감춘다. 입술의 색으로 켜져 있음을 안다.
+        case .listening: live ?? model.todos.first { $0.state == "keep" }?.what ?? (paused ? "멈춰 둔 일이 있어요" : nil)
+        case .speaking: status
+        case .working: live ?? passing ?? model.todos.first { $0.state == "now" }?.what ?? (model.task.isEmpty ? status : model.task)
+        }
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let q = model.question {
-                Text("실행할까요? \(q)").font(.headline).fixedSize(horizontal: false, vertical: true)
-                HStack {
-                    Button("승인") { model.onAnswer(true) }.buttonStyle(.borderedProminent)
-                    Button("취소") { model.onAnswer(false) }
-                    Text("\"승인\" 또는 \"취소\"라고 정확히 말해도 됩니다").font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            HStack(spacing: 10) {
-                Button(action: model.onToggle) {
-                    LipsView(wave: wave, mode: model.mode).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).help("\(status) · 누르면 듣기를 \(model.hearing ? "끕니다" : "켭니다") (\(Prefs.hotKeyLabel))")
+        VStack(spacing: 6) {
+            Button(action: model.onToggle) { Avatar(wave: wave, mode: model.mode) }
+                .buttonStyle(.plain)
+                .help("\(status) · 누르면 듣기를 \(model.hearing ? "끕니다" : "켭니다") (\(Prefs.hotKeyLabel))")
                 .accessibilityLabel(status)
-                if model.hearing { WaveView(wave: wave) }
-                if model.typing {
-                    TextField("시킬 일을 입력하세요", text: $model.draft)
-                        .textFieldStyle(.roundedBorder).focused($focus)
-                        .onSubmit {
-                            let t = model.draft
-                            model.draft = ""
-                            model.onTyping(false)
-                            if !t.isEmpty { model.onSubmit(t) }
+                // 겹치는 곳에서는 입술이 알약 위에 온다.
+                .zIndex(1)
+            if model.typing {
+                TextField("시킬 일을 입력하세요", text: $model.draft)
+                    .textFieldStyle(.plain).focused($focus).foregroundStyle(.white).frame(width: 300)
+                    .onSubmit {
+                        let t = model.draft
+                        model.draft = ""
+                        model.onTyping(false)
+                        if !t.isEmpty { model.onSubmit(t) }
+                    }
+                    .onExitCommand { model.onTyping(false) }
+                    .onAppear { focus = true }
+                    .pill()
+            } else if let line {
+                HStack(spacing: 8) {
+                    Text(line).lineLimit(1).truncationMode(.head).frame(maxWidth: 320).fixedSize()
+                        .opacity(model.mode == .working && live == nil && passing != nil ? 0.78 : 1)
+                        .id(line).transition(.opacity)
+                    if model.mode == .working || model.mode == .speaking || keeping {
+                        Button(action: model.onStop) {
+                            Image(systemName: "stop.fill").font(.system(size: 8, weight: .bold)).foregroundStyle(.black)
+                                .frame(width: 20, height: 20).background(.white, in: Circle())
                         }
-                        .onAppear { focus = true }
-                } else {
-                    Text(model.heard.isEmpty ? " " : model.heard).lineLimit(1).truncationMode(.head)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .buttonStyle(.plain).help("정지 · Esc 두 번 또는 \"정지\"").accessibilityLabel("정지")
+                    } else if paused {
+                        // 멈춰 둔 일이 있다. 말하지 않고도 이어 가게 한다.
+                        Button(action: model.onResume) {
+                            Image(systemName: "play.fill").font(.system(size: 8, weight: .bold)).foregroundStyle(.black)
+                                .frame(width: 20, height: 20).background(.white, in: Circle())
+                        }
+                        .buttonStyle(.plain).help("멈춰 둔 일을 이어서 합니다. \"계속해\"라고 말해도 됩니다.").accessibilityLabel("이어 하기")
+                    }
                 }
-                Button { model.onTyping(!model.typing) } label: { Image(systemName: "keyboard") }
-                    .buttonStyle(.plain).accessibilityLabel("글로 입력")
-                Button(action: model.onSpeaks) {
-                    Image(systemName: model.speaks ? "speaker.wave.2.fill" : "speaker.slash.fill")
-                        .foregroundStyle(model.speaks ? .primary : .secondary)
-                }
-                .buttonStyle(.plain).help(model.speaks ? "답을 소리로도 읽음" : "답을 글로만 표시")
-                .accessibilityLabel(model.speaks ? "음성 답변 끄기" : "음성 답변 켜기")
-                if model.mode == .working || model.mode == .speaking || model.todos.contains(where: { $0.state == "keep" }) {
-                    Button("정지", action: model.onStop).help("Esc 두 번 또는 \"정지\"")
-                } else if model.todos.contains(where: { $0.state == "paused" }) {
-                    // 멈춰 둔 일이 있다. 말하지 않고도 이어 가게 한다.
-                    Button("이어 하기", action: model.onResume).help("멈춰 둔 일을 이어서 합니다. \"계속해\"라고 말해도 됩니다.")
-                }
+                .pill(button: model.mode == .working || model.mode == .speaking || keeping || paused)
             }
-            if model.mode == .working, !model.step.isEmpty {
-                Text(model.step).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
-            ForEach(model.todos.suffix(6).indices, id: \.self) { i in
-                let t = model.todos[i]
-                let (icon, label) = switch t.state {
-                case "now": ("play.fill", "하는 중")
-                case "watch": ("hourglass", "끝나면 알림")
-                case "keep": ("repeat", "멈출 때까지")
-                default: ("circle", "다음 차례")
+            if model.question != nil || model.todos.count > 1 {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let q = model.question {
+                        Text("실행할까요? \(q)").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).fixedSize(horizontal: false, vertical: true)
+                        HStack {
+                            Button("승인") { model.onAnswer(true) }.buttonStyle(.borderedProminent).tint(LineLips.colors[1])
+                            Button("취소") { model.onAnswer(false) }
+                            Text("\"승인\" 또는 \"취소\"라고 말해도 됩니다").font(.caption).foregroundStyle(.white.opacity(0.6))
+                        }
+                    }
+                    if model.todos.count > 1 {
+                        ForEach(model.todos.suffix(5).indices, id: \.self) { i in
+                            let t = model.todos[i]
+                            let (icon, label) = switch t.state {
+                            case "now": ("play.fill", "하는 중")
+                            case "watch": ("hourglass", "끝나면 알림")
+                            case "keep": ("repeat", "멈출 때까지")
+                            case "paused": ("pause.fill", "멈춤")
+                            default: ("circle", "다음 차례")
+                            }
+                            Label("\(label): \(t.what)", systemImage: icon).font(.system(size: 11)).foregroundStyle(.white.opacity(0.8)).lineLimit(1)
+                        }
+                    }
                 }
-                Label("\(label): \(t.what)" + (t.note.isEmpty ? "" : " – \(t.note)"), systemImage: icon).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-            }
-            if !model.reply.isEmpty {
-                Text(model.reply).font(.body).lineLimit(16).fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
+                .padding(12).frame(width: 340, alignment: .leading)
+                .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 14))
             }
         }
-        .padding(14)
-        .frame(width: 520, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.primary.opacity(0.12)))
+        .animation(.easeInOut(duration: 0.2), value: line)
+        .task(id: model.heard) {
+            guard !model.heard.isEmpty else { return live = nil }
+            live = model.heard
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { live = nil }
+        }
+        .task(id: model.step) {
+            guard !model.step.isEmpty else { return passing = nil }
+            passing = model.step
+            try? await Task.sleep(for: .seconds(2.5))
+            if !Task.isCancelled { passing = nil }
+        }
+        .padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 10)
+        .fixedSize()
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { model.solid = $0 }
+        // 창의 크기는 바뀌지 않는다. 알약이 나타나고 사라져도 입술은 제자리에 있다.
+        .frame(width: StatusPanel.size.width, height: StatusPanel.size.height, alignment: .top)
+        .environment(\.colorScheme, .dark)
+    }
+}
+
+private extension View {
+    /// 캐릭터 아래의 알약 모양 칸.
+    func pill(button: Bool = false) -> some View {
+        font(.system(size: 12.5, weight: .semibold)).foregroundStyle(.white)
+            .padding(.leading, 14).padding(.trailing, button ? 6 : 14).padding(.vertical, 5)
+            .frame(minHeight: 30)
+            .background(.black.opacity(0.78), in: Capsule())
+            .overlay(Capsule().strokeBorder(.white.opacity(0.12)))
+            .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
+    }
+}
+
+/// 떠 있는 캐릭터. 앱 아이콘과 같은 입술만 둔다. 꺼지면 색이 빠지고, 일하는 중에는 빛이 숨 쉬듯 바뀐다.
+struct Avatar: View {
+    @ObservedObject var wave: Wave
+    let mode: PanelModel.Mode
+    var width: CGFloat = 66
+
+    var body: some View {
+        PhotoLipsView(wave: wave, mode: mode, width: width)
+            .shadow(color: .black.opacity(0.4), radius: 4, y: 2)
+            // 아래 알약이 입술에 바짝 붙도록, 벌어질 자리로 남긴 빈 곳만큼 당긴다.
+            .padding(.horizontal, 8).padding(.top, 4).padding(.bottom, -12)
+            .contentShape(Rectangle())
     }
 }
 
 /// 다른 앱의 포커스를 뺏지 않는 떠 있는 상태 바.
 final class StatusPanel: NSPanel {
+    /// 창의 크기. 내용이 가장 클 때(승인 요청과 할 일 목록)도 들어가도록 넉넉히 잡는다.
+    static let size = CGSize(width: 420, height: 340)
     var wantsKey = false
     private var atTop = true
+    private let model: PanelModel
+    private var through: Timer?
     /// 상태 바가 있을 모니터.
     var display = Display.main { didSet { if display != oldValue { place() } } }
     private var homeScreen: NSScreen? {
         NSScreen.screens.first { $0.deviceDescription[.init("NSScreenNumber")] as? CGDirectDisplayID == display.id } ?? NSScreen.screens.first
     }
+    /// 실제로 무언가 그려진 네모(AppKit 좌표). 창의 위 가운데에 있다.
+    var solid: CGRect {
+        let c = model.solid
+        return CGRect(x: frame.midX - c.width / 2, y: frame.maxY - c.height, width: c.width, height: c.height)
+    }
 
     init(model: PanelModel, wave: Wave) {
-        super.init(contentRect: .init(x: 0, y: 0, width: 520, height: 60), styleMask: [.borderless, .nonactivatingPanel],
+        self.model = model
+        super.init(contentRect: .init(origin: .zero, size: Self.size), styleMask: [.borderless, .nonactivatingPanel],
                    backing: .buffered, defer: false)
         level = .statusBar
         isOpaque = false
         backgroundColor = .clear
-        hasShadow = true
+        // 그림자는 캐릭터와 알약이 저마다 가진다. 창 전체에 두르면 빈 곳에 네모가 비친다.
+        hasShadow = false
         hidesOnDeactivate = false
-        isMovableByWindowBackground = true
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-        let host = NSHostingController(rootView: PanelView(model: model, wave: wave))
-        host.sizingOptions = [.preferredContentSize]
-        contentViewController = host
+        contentView = NSHostingView(rootView: PanelView(model: model, wave: wave))
+        setContentSize(Self.size)
+        // 빈 곳에서는 마우스를 받지 않아 아래 창이 그대로 눌린다. 내용 위에 올라왔을 때만 받는다.
+        ignoresMouseEvents = true
+        let t = Timer(timeInterval: 0.06, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.isVisible else { return }
+                let over = self.solid.contains(NSEvent.mouseLocation)
+                if self.ignoresMouseEvents == over { self.ignoresMouseEvents = !over }
+            }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        through = t
     }
 
     override var canBecomeKey: Bool { wantsKey }
 
     func place() {
         guard let s = homeScreen?.visibleFrame else { return }
-        setFrameOrigin(.init(x: s.midX - frame.width / 2, y: atTop ? s.maxY - frame.height - 12 : s.minY + 16))
+        setFrameOrigin(.init(x: s.midX - frame.width / 2, y: atTop ? s.maxY - frame.height - 2 : s.minY + 16 + model.solid.height - frame.height))
     }
 
     /// 기본 위치인 화면 상단으로 돌아간다.
@@ -190,7 +279,7 @@ final class StatusPanel: NSPanel {
     func avoid(_ p: CGPoint) {
         guard let h = NSScreen.screens.first?.frame.height else { return }
         let flipped = CGPoint(x: p.x, y: h - p.y)
-        guard frame.insetBy(dx: -8, dy: -8).contains(flipped) else { return }
+        guard solid.insetBy(dx: -8, dy: -8).contains(flipped) else { return }
         atTop = p.y > display.bounds.midY
         place()
     }
@@ -273,5 +362,78 @@ private struct NoteView: View {
             .frame(maxWidth: 320, alignment: .leading).fixedSize()
             .padding(.horizontal, 14).padding(.vertical, 10)
             .background(.orange, in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+/// 답을 적어 일한 자리 근처에 띄우는 검은 말풍선. 누르면 사라진다.
+@MainActor
+final class Answer {
+    private let window: NSPanel
+    var onDismiss: () -> Void = {}
+
+    init() {
+        window = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.level = .statusBar
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = false
+        window.hidesOnDeactivate = false
+        window.isReleasedWhenClosed = false
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+    }
+
+    private var text = ""
+
+    /// 말풍선의 크기. 어디에 둘지 정하기 전에, 글이 다 나왔을 때의 크기로 잰다.
+    func measure(_ text: String) -> CGSize {
+        self.text = text
+        return NSHostingView(rootView: AnswerView(text: text, typed: false) {}).fittingSize
+    }
+
+    /// 왼쪽 위가 origin(화면 좌표, 위가 0)인 자리에 띄운다. 글은 한 글자씩 나온다.
+    func show(at origin: CGPoint, size: CGSize) {
+        guard let h = NSScreen.screens.first?.frame.height else { return }
+        window.contentView = NSHostingView(rootView: AnswerView(text: text) { [weak self] in self?.onDismiss() }
+            .frame(width: size.width, height: size.height, alignment: .topLeading))
+        window.setContentSize(size)
+        window.setFrameOrigin(.init(x: origin.x, y: h - origin.y - size.height))
+        window.orderFrontRegardless()
+    }
+
+    func close() { window.orderOut(nil) }
+}
+
+struct AnswerView: View {
+    let text: String
+    /// 타자 치듯 한 글자씩 보여 준다. 크기를 잴 때는 끈다.
+    var typed = true
+    let dismiss: () -> Void
+    @State private var shown = 0
+
+    var body: some View {
+        Text(typed ? String(text.prefix(shown)) : text).font(.system(size: 13.5, weight: .medium)).foregroundStyle(.white).lineLimit(14)
+            .frame(maxWidth: 360, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .frame(minWidth: 30, minHeight: 36)
+            .background(.black.opacity(0.88), in: RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.14)))
+            .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
+            .padding(10)
+            .fixedSize()
+            .contentShape(Rectangle())
+            .onTapGesture(perform: dismiss)
+            .help("누르면 닫힙니다")
+            .task(id: text) {
+                guard typed else { return }
+                // 짧은 답은 또박또박, 긴 답은 3초 안에 다 나오도록 빨리 친다.
+                let n = text.count
+                let gap = min(0.035, 3.0 / Double(max(n, 1)))
+                shown = 0
+                while shown < n, !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(gap))
+                    shown += max(1, Int(0.016 / gap))
+                }
+                shown = n
+            }
     }
 }

@@ -12,6 +12,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let model = PanelModel()
     private lazy var watcher = Watcher(elements: op.elements)
     private var askedAt = Date.distantPast
+    /// 방금 두뇌에 넘긴 말. 비서가 손을 대면 알약에 시킨 일로 올린다.
+    private var asked = ""
     private var proceeding: Task<Void, Never>?
     /// 멈추라고 할 때까지 되풀이하는 일이 있다. 차례 사이에 쉬는 동안에도 멈출 수 있어야 한다.
     private var keeping: Bool { model.todos.contains { $0.state == "keep" } }
@@ -27,6 +29,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var panel = StatusPanel(model: model, wave: ears.wave)
     private lazy var ring = PointerRing()
     private lazy var note = Note()
+    private lazy var bubble = Answer()
+    /// 이번 일에서 비서가 마지막으로 누른 자리. 답을 그 근처에 띄운다.
+    private var lastPoint: (at: CGPoint, when: Date)?
+    private var placing: Task<Void, Never>?
     private var statusItem: NSStatusItem?
     private var hotKey: EventHotKeyRef?
     private let voice = Voice()
@@ -44,6 +50,26 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var lastError = ""
     private var replyWatch: AnyCancellable?
     private var replyFade: Task<Void, Never>?
+
+    /// 답을 검은 말풍선으로 띄운다. 이번 일에서 화면을 조작했으면 일하던 창 옆이나 일한 자리에, 아니면 캐릭터 아래에 둔다.
+    private func float(_ text: String) {
+        placing?.cancel()
+        guard !text.isEmpty, probe == nil else { return bubble.close() }
+        let size = bubble.measure(text)
+        let near = lastPoint.flatMap { $0.when > askedAt ? $0.at : nil }
+        placing = Task { [weak self] in
+            guard let self else { return }
+            // 캐릭터와 알약이 있는 자리는 피한다.
+            let h = NSScreen.screens.first?.frame.height ?? 0
+            let solid = self.panel.solid
+            let mine = CGRect(x: solid.minX, y: h - solid.maxY, width: solid.width, height: solid.height)
+            // 화면을 건드리지 않은 답은 캐릭터 바로 아래에 둔다.
+            let spot = self.op.actedAt > self.askedAt ? await self.op.quietSpot(for: size, near: near, avoiding: [mine])
+                : CGPoint(x: mine.midX - size.width / 2, y: mine.maxY - 4)
+            guard !Task.isCancelled, self.model.reply == text else { return }
+            self.bubble.show(at: spot, size: size)
+        }
+    }
 
     /// 답은 사용자가 읽을 만큼 보인 뒤에 치운다. 자리에 없을 때 나온 답은 돌아와서 볼 때까지 남겨 둔다.
     private func fade(_ text: String) {
@@ -221,7 +247,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         op.hands.watchUser()
         watcher.onFinish = { [weak self] job, outcome in self?.finished(job, outcome) }
         op.onView = { [weak self] d in self?.panel.display = d }
-        op.onStep = { [weak self] t in self?.model.step = t }
+        op.onStep = { [weak self] t in
+            guard let self else { return }
+            self.model.step = t
+            // 손을 대기 시작했으면 방금 들은 말은 시킨 일이다. 그때부터 알약에 보인다.
+            if !self.asked.isEmpty { (self.model.task, self.asked) = (self.asked, "") }
+        }
         op.onNote = { [weak self] p, text in
             self?.panel.avoid(p)
             self?.ring.show(at: p, seconds: 15)
@@ -232,7 +263,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         op.approve = { [weak self] what in await self?.ask(what) ?? false }
         op.clearWay = { [weak self] p in self?.panel.avoid(p) }
-        op.onPoint = { [weak self] p in self?.ring.show(at: p) }
+        op.onPoint = { [weak self] p in
+            self?.ring.show(at: p)
+            self?.lastPoint = (p, Date())
+        }
         brain.onEvent = { [weak self] e in self?.handle(e) }
         speaker.onChange = { [weak self] on in
             self?.ears.muted = on
@@ -263,7 +297,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if self.speaks, self.probe == nil { self.speaker.say(text) }
         }
         voice.start()
-        replyWatch = model.$reply.removeDuplicates().sink { [weak self] text in self?.fade(text) }
+        replyWatch = model.$reply.removeDuplicates().sink { [weak self] text in
+            self?.fade(text)
+            self?.float(text)
+        }
+        bubble.onDismiss = { [weak self] in self?.model.reply = "" }
         model.onStop = { [weak self] in self?.stopAll() }
         model.onResume = { [weak self] in self?.utterance("계속해", spoken: false) }
         model.onAnswer = { [weak self] ok in self?.reply(ok) }
@@ -357,6 +395,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         askedAt = Date()
+        if !fromApp { asked = text }
         op.voiceCount += 1
         heardCount += 1
         let uid = heardCount
@@ -677,7 +716,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func setBusy(_ on: Bool) {
         busy = on
-        if !on { panel.home() }
+        if !on {
+            panel.home()
+            (model.task, asked) = ("", "")
+        }
+        // 새 일을 시작하면 앞선 답의 말풍선은 치운다. 누를 자리를 가리지 않게 한다.
+        if on { model.reply = "" }
         refresh(speaking: false)
     }
 
@@ -809,7 +853,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         add(ears.listening ? "듣기 끄기 (\(Prefs.hotKeyLabel))" : "듣기 켜기 (\(Prefs.hotKeyLabel))", #selector(toggleListening))
         add("답을 소리로 읽기", #selector(toggleSpeaks), on: speaks)
-        add("상태 바 보이기", #selector(togglePanel), on: panel.isVisible)
+        add("글로 시키기…", #selector(typeRequest))
+        add("캐릭터 보이기", #selector(togglePanel), on: panel.isVisible)
         menu.addItem(.separator())
         add("설정…", #selector(showSettings))
         add("다시 연결", #selector(reconnect))
@@ -829,6 +874,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
     @objc private func toggleSpeaks() { speaks.toggle() }
+    @objc private func typeRequest() {
+        panel.orderFrontRegardless()
+        model.onTyping(true)
+    }
     @objc private func togglePanel() { if panel.isVisible { panel.orderOut(nil) } else { panel.orderFrontRegardless() } }
     @objc private func quit() { NSApp.terminate(nil) }
     func applicationWillTerminate(_ n: Notification) { brain.stop() }

@@ -134,6 +134,141 @@ if let path = value("--transcribe") {
         }
     }
     exit(0)
+} else if let path = value("--panel-shot") {
+    // 캐릭터와 알약의 여러 상태, 그리고 답 말풍선을 한 장에 그린다.
+    MainActor.assumeIsolated {
+        @MainActor func panel(_ set: (PanelModel) -> Void) -> some View {
+            let m = PanelModel()
+            set(m)
+            return PanelView(model: m, wave: Wave()).frame(width: 400, height: 250, alignment: .top)
+        }
+        let grid = VStack(spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                panel { _ in }
+                panel { $0.mode = .listening; $0.hearing = true }
+                panel { $0.mode = .listening; $0.hearing = true; $0.heard = "크롬에서 오늘 날씨 찾아서 메모에 적어 줘" }
+            }
+            HStack(alignment: .top, spacing: 10) {
+                panel { $0.mode = .working; $0.hearing = true; $0.task = "크롬에서 오늘 날씨 찾아서 메모에 적어 줘"; $0.step = "크롬 주소창에 검색어 입력" }
+                panel {
+                    $0.mode = .working; $0.hearing = true; $0.task = "이 메일 보내 줘"
+                    $0.question = "Mail 에서 \"보내기\" 를 누릅니다. 받는 사람에게 바로 전송됩니다."
+                }
+                panel {
+                    $0.mode = .working; $0.hearing = true; $0.step = "쿠키런 보상 받기 누름"
+                    $0.todos = [("쿠키런 보상 받기", "now", ""), ("다운로드 끝나면 알려 주기", "watch", ""), ("메모 정리", "next", "")]
+                }
+            }
+            HStack(alignment: .top, spacing: 10) {
+                panel { $0.mode = .speaking; $0.hearing = true; $0.heard = "지금 몇 시야" }
+                panel { $0.todos = [("표 정리", "paused", "")] }
+                VStack(spacing: 4) {
+                    AnswerView(text: "네, 불릿 정리까지 마쳤어요", typed: false) {}
+                    AnswerView(text: "오늘 서울은 맑고 낮 최고 3도, 밤에는 영하 4도까지 내려갑니다. 메모 앱의 \"오늘 할 일\" 맨 아래에 적어 두었습니다.", typed: false) {}
+                }
+                .frame(width: 400, height: 250, alignment: .top)
+            }
+        }
+        .padding(20)
+        .background(LinearGradient(colors: [Color(red: 0.16, green: 0.45, blue: 0.62), Color(red: 0.86, green: 0.84, blue: 0.80)], startPoint: .top, endPoint: .bottom))
+        let r = ImageRenderer(content: grid)
+        r.scale = 2
+        if let tiff = r.nsImage?.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+            try? png.write(to: URL(filePath: path))
+        }
+    }
+    exit(0)
+} else if let dir = value("--panel-live") {
+    // 떠 있는 창을 실제로 띄워 상태를 바꿔 가며 찍는다. 입술이 제자리에 있는지, 잘리지 않는지, 빈 곳이 눌리는지 본다.
+    Task { @MainActor in
+        let m = PanelModel(), wave = Wave()
+        let panel = StatusPanel(model: m, wave: wave)
+        panel.place()
+        panel.orderFrontRegardless()
+        let h = NSScreen.screens.first?.frame.height ?? 0
+        let f = panel.frame
+        @MainActor func shot(_ name: String) async {
+            try? await Task.sleep(for: .seconds(0.5))
+            let t = Process()
+            t.executableURL = URL(filePath: "/usr/sbin/screencapture")
+            t.arguments = ["-x", "-R", "\(Int(f.minX)),\(Int(h - f.maxY)),\(Int(f.width)),\(Int(140))", "\(dir)/\(name).png"]
+            try? t.run()
+            t.waitUntilExit()
+        }
+        /// 그 점에서 손쉬운 사용이 찾는 것이 우리 창인지.
+        func ours(_ p: CGPoint) -> Bool {
+            var e: AXUIElement?, pid: pid_t = 0
+            AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &e)
+            if let e { AXUIElementGetPid(e, &pid) }
+            return pid == getpid()
+        }
+        @MainActor func talk(_ on: Bool) async {
+            for _ in 0..<12 {
+                wave.push(on ? 0.5 : 0, voiced: on)
+                try? await Task.sleep(for: .seconds(0.03))
+            }
+        }
+        await shot("1-off")
+        m.mode = .listening; m.hearing = true
+        await shot("2-listening")
+        await talk(true)
+        await shot("3-talking-no-pill")
+        m.heard = "크롬에서 오늘 날씨 찾아 줘"
+        await talk(true)
+        await shot("4-talking-pill")
+        await talk(false)
+        m.mode = .working; m.task = "크롬에서 오늘 날씨 찾아 줘"; m.step = "크롬 주소창에 검색어 입력"
+        await shot("5-working-step")
+        try? await Task.sleep(for: .seconds(2.6))
+        await shot("6-working-task")
+        m.question = "Mail 에서 \"보내기\" 를 누릅니다."
+        await shot("7-question")
+        let s = panel.solid
+        print("내용 네모 \(Int(s.width))x\(Int(s.height)), 창 \(Int(f.width))x\(Int(f.height))")
+        // 창 안의 빈 곳(왼쪽 아래 구석)과 입술 자리.
+        let empty = CGPoint(x: f.minX + 12, y: h - f.minY - 12), lips = CGPoint(x: f.midX, y: h - f.maxY + 24)
+        print("빈 곳이 우리 창으로 잡힘: \(ours(empty)), 입술이 우리 창으로 잡힘: \(ours(lips)), 마우스 무시: \(panel.ignoresMouseEvents)")
+        // 마우스를 입술 위에 올리면 눌리는 상태로 바뀌는지 본다. 끝나면 제자리에 돌려놓는다.
+        let was = CGEvent(source: nil)?.location ?? .zero
+        CGWarpMouseCursorPosition(lips)
+        try? await Task.sleep(for: .seconds(0.4))
+        print("입술 위에 올렸을 때 마우스 무시: \(panel.ignoresMouseEvents), 우리 창으로 잡힘: \(ours(lips))")
+        CGWarpMouseCursorPosition(empty)
+        try? await Task.sleep(for: .seconds(0.4))
+        print("빈 곳에 올렸을 때 마우스 무시: \(panel.ignoresMouseEvents)")
+        CGWarpMouseCursorPosition(was)
+        if let w = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]])?
+            .first(where: { ($0[kCGWindowLayer as String] as? Int) == 0 }) { print("맨 앞 보통 창: \(w[kCGWindowOwnerName as String] ?? "")") }
+        exit(0)
+    }
+    NSApplication.shared.setActivationPolicy(.accessory)
+    NSApplication.shared.run()
+} else if let at = value("--quiet-spot") {
+    // 답 말풍선을 둘 자리를 고르는 계산만 돌려 본다. 인자는 일한 자리 "x,y" 또는 "none".
+    Task { @MainActor in
+        let op = Operator()
+        let n = at.split(separator: ",").compactMap { Double($0) }
+        let near = n.count == 2 ? CGPoint(x: n[0], y: n[1]) : nil
+        let size = CGSize(width: 380, height: 60)
+        if CommandLine.arguments.contains("--front") { op.claimFront() }
+        let begin = Date()
+        let spot = await op.quietSpot(for: size, near: near, avoiding: [])
+        print(String(format: "자리 %.0f,%.0f (%.2f초)", spot.x, spot.y, Date().timeIntervalSince(begin)))
+        if let out = value("--out") {
+            let bubble = Answer()
+            _ = bubble.measure("여기에 답이 뜹니다. 일한 자리 근처의 빈 곳입니다.")
+            bubble.show(at: spot, size: size)
+            try? await Task.sleep(for: .seconds(0.6))
+            let t = Process()
+            t.executableURL = URL(filePath: "/usr/sbin/screencapture")
+            t.arguments = ["-x", out]
+            try? t.run()
+            t.waitUntilExit()
+        }
+        exit(0)
+    }
+    NSApplication.shared.setActivationPolicy(.accessory)
+    NSApplication.shared.run()
 } else if let path = value("--look") {
     Task { @MainActor in
         do {

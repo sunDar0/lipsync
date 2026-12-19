@@ -324,7 +324,7 @@ struct SettingsView: View {
             Section {
                 Toggle("맥을 켤 때 자동으로 시작", isOn: Binding(get: { model.atLogin }, set: { model.setAtLogin($0) })).disabled(!model.canLogin)
                 if !model.canLogin { hint("설치한 앱으로 열었을 때만 켤 수 있습니다.") }
-                Toggle("상태 바 보이기", isOn: Binding(get: { model.panelShown }, set: { model.panelShown = $0; model.onPanel($0) }))
+                Toggle("캐릭터 보이기", isOn: Binding(get: { model.panelShown }, set: { model.panelShown = $0; model.onPanel($0) }))
             }
             Section {
                 LabeledContent("듣기 켜고 끄기") {
