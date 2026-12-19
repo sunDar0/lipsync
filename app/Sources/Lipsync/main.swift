@@ -51,6 +51,28 @@ if let path = value("--transcribe") {
         } catch { print(error.localizedDescription); exit(1) }
     }
     app.run()
+} else if let dir = value("--onboarding-shots") {
+    // 처음 설정의 화면을 단계마다 그림으로 남긴다. 로그인은 LIPSYNC_LOGIN_TEST 의 명령으로 대신하고, 아무것도 저장하지 않는다.
+    Task { @MainActor in
+        let m = OnboardingModel()
+        m.command = (ProcessInfo.processInfo.environment["LIPSYNC_LOGIN_TEST"] ?? "", [])
+        m.autostart = true
+        m.onToken = { token in print("토큰을 읽음: 길이 \(token.count), 앞머리 \(token.prefix(13))"); return true }
+        let w = OnboardingWindow(model: m)
+        // 가려진 창은 터미널이 그리기를 쉰다. 찍는 동안에는 맨 앞에 둔다.
+        w.level = .floating
+        w.orderFrontRegardless()
+        for step in OnboardingModel.Step.allCases {
+            m.step = step
+            if step == .permissions { m.watchPermissions() }
+            if step == .tryIt { m.heard = "계산기 열어 줘" }
+            try? await Task.sleep(for: .seconds(step == .connect ? 5 : 0.8))
+            if case .failed(let why) = m.link, step == .connect { print("로그인 실패:", why) }
+            w.snapshot(to: URL(filePath: dir).appending(path: "\(step.rawValue + 1)-\(step).png"))
+        }
+        exit(0)
+    }
+    app.run()
 } else if let path = value("--look") {
     Task { @MainActor in
         do {

@@ -37,6 +37,14 @@ final class Brain {
     }
 
     static let home = URL.applicationSupportDirectory.appending(path: "Lipsync")
+    /// 두뇌 모듈이 있는 곳.
+    static var script: URL? {
+        ProcessInfo.processInfo.environment["LIPSYNC_BRAIN"].map { URL(filePath: $0) } ?? Bundle.main.resourceURL?.appending(path: "brain/src/main.ts")
+    }
+    /// 앱에 함께 들어 있는 Claude 실행 파일. 로그인 명령을 돌리는 데 쓴다.
+    static var claude: URL? {
+        script?.deletingLastPathComponent().deletingLastPathComponent().appending(path: "node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude")
+    }
     /// 익힌 사용법이 쌓이는 곳.
     static let guides = home.appending(path: "guides")
     /// 시킨 말과 한 일이 30일 동안 남는 곳.

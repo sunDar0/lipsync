@@ -80,8 +80,52 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         buildMenus()
         registerHotKey()
         watchEscape()
-        askPermissions()
-        if let token = TokenStore.load() { startBrain(token: token) } else { changeToken() }
+        let token = TokenStore.load()
+        if let token { startBrain(token: token) }
+        // 처음이거나 연결이 없으면 처음 설정을 연다. 권한도 거기서 하나씩 안내한다.
+        if token == nil || !UserDefaults.standard.bool(forKey: "onboarded") { showOnboarding() } else { askPermissions() }
+    }
+
+    // MARK: - 처음 설정
+
+    private var onboarding: OnboardingWindow?
+
+    @objc private func showOnboarding() {
+        if let w = onboarding { w.makeKeyAndOrderFront(nil); NSApp.activate(); return }
+        let m = OnboardingModel()
+        m.command = (Brain.claude?.path ?? "", ["setup-token"])
+        if TokenStore.load() != nil { m.link = .connected }
+        m.onToken = { [weak self] token in
+            do { try TokenStore.save(token) } catch { return false }
+            self?.startBrain(token: token)
+            return true
+        }
+        m.onPaste = { [weak self, weak m] in
+            self?.changeToken()
+            if TokenStore.load() != nil { m?.link = .connected }
+        }
+        m.onListen = { [weak self] in
+            guard let self, !self.ears.listening else { return }
+            self.toggleListening()
+        }
+        m.onRestart = {
+            // 화면 기록 권한은 새로 켠 앱부터 적용된다.
+            let p = Process()
+            p.executableURL = URL(filePath: "/usr/bin/open")
+            p.arguments = ["-n", Bundle.main.bundlePath]
+            try? p.run()
+            NSApp.terminate(nil)
+        }
+        m.onFinish = { [weak self] in
+            UserDefaults.standard.set(true, forKey: "onboarded")
+            self?.onboarding?.model.stopWatching()
+            self?.onboarding?.close()
+            self?.onboarding = nil
+        }
+        let w = OnboardingWindow(model: m)
+        onboarding = w
+        w.makeKeyAndOrderFront(nil)
+        NSApp.activate()
     }
 
     private func wire() {
@@ -201,6 +245,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let before = rest == nil ? nil : lastHeard
         if spoken { lastHeard = text }
         op.watchHeard(text)
+        onboarding?.model.heard = text
         probe?.log("들음: \(text)" + sinceVoice + (before.map { " (앞 말 \"\($0)\" 뒤 \(String(format: "%.1f", rest ?? 0))초)" } ?? ""))
         model.heard = text
         haltTimer?.cancel()
@@ -311,6 +356,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             permit = nil
         case .idle:
             stopping = false
+            // 처음 설정의 '한번 말해 보세요'는 답이 나오면 된 것이다.
+            if busy, lastError.isEmpty, onboarding?.model.step == .tryIt, !model.reply.isEmpty { onboarding?.model.tried = true }
             setBusy(false)
             running = nil
             // 점검 실행: 곧 시작할 일정이 있으면 그 일까지 본다.
@@ -678,6 +725,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add("스피커 소리 걸러내기", #selector(toggleEcho), on: filtersSpeakers)
         add("상태 바 보이기", #selector(togglePanel), on: panel.isVisible)
         menu.addItem(.separator())
+        add("처음 설정 다시 보기…", #selector(showOnboarding))
         add("토큰 바꾸기…", #selector(changeTokenFromMenu))
         add("토큰 지우기", #selector(deleteToken))
         add("다시 연결", #selector(reconnect))
