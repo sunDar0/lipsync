@@ -70,7 +70,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let mine = CGRect(x: solid.minX, y: h - solid.maxY, width: solid.width, height: solid.height)
             // 화면을 건드리지 않은 답은 캐릭터 바로 아래에 둔다.
             let spot = self.op.actedAt > self.askedAt ? await self.op.quietSpot(for: size, near: near, avoiding: [mine])
-                : CGPoint(x: mine.midX - size.width / 2, y: mine.maxY - 4)
+                : CGPoint(x: mine.midX - size.width / 2, y: mine.maxY + 6 - AnswerView.margin)
             guard !Task.isCancelled, self.model.reply == text else { return }
             self.bubble.show(at: spot, size: size)
         }

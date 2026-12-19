@@ -200,6 +200,7 @@ struct PanelView: View {
                 // 읽고 정해야 하는 글이라 알약보다 조금 진하게 둔다.
                 .background(.black.opacity(PillLook.alpha + 0.08), in: RoundedRectangle(cornerRadius: 14))
                 .background { if PillLook.blur { BehindBlur().clipShape(RoundedRectangle(cornerRadius: 14)) } }
+                .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
             }
         }
         .animation(.easeInOut(duration: 0.2), value: line)
@@ -540,16 +541,25 @@ struct AnswerView: View {
     let text: String
     /// 타자 치듯 한 글자씩 보여 준다. 크기를 잴 때는 끈다.
     var typed = true
+    /// 말풍선 둘레에 비워 두는 폭. 그림자가 이 안에서 다 사라진다.
+    static let margin: CGFloat = 24
     /// 글 아래에 다는 단추. 누르면 일을 하고 말풍선을 닫는다.
     struct Action { let label: String; let run: () -> Void }
     var action: Action?
     let dismiss: () -> Void
     @State private var shown = 0
 
+    /// 글이 차지할 폭. 다 나왔을 때의 글로 재서, 한 글자씩 나오는 동안에도 변하지 않는다.
+    private var width: CGFloat {
+        let natural = (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13.5, weight: .medium)]).width
+        return min(360, ceil(natural) + 2)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             Text(typed ? String(text.prefix(shown)) : text).font(.system(size: 13.5, weight: .medium)).foregroundStyle(.white).lineLimit(14)
-                .frame(maxWidth: 360, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                // 폭을 정해 준다. 최대 폭만 주면 크기를 잴 때 한 줄로 계산되어, 줄이 넘어가는 글에서 아래가 모자란다.
+                .frame(width: width, alignment: .leading).fixedSize(horizontal: false, vertical: true)
             if let action {
                 // 글쇠를 받지 않는 창에서는 시스템 단추가 회색으로 보인다. 직접 그린다.
                 Label(action.label, systemImage: "arrow.up.forward.app").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(.black)
@@ -565,11 +575,12 @@ struct AnswerView: View {
             .background(.black.opacity(PillLook.alpha + 0.12), in: RoundedRectangle(cornerRadius: 16))
             .background { if PillLook.blur { BehindBlur().clipShape(RoundedRectangle(cornerRadius: 16)) } }
             .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.14)))
-            .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
-            .padding(10)
-            .fixedSize()
-            .contentShape(Rectangle())
+            .contentShape(RoundedRectangle(cornerRadius: 16))
             .onTapGesture(perform: dismiss)
+            .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
+            // 그림자가 창 가장자리에서 잘리면 밝은 화면 위에서 네모난 테두리로 보인다. 그림자가 다 사라질 만큼 둘레를 비운다.
+            .padding(Self.margin)
+            .fixedSize()
             .task(id: text) {
                 guard typed else { return }
                 // 짧은 답은 또박또박, 긴 답은 3초 안에 다 나오도록 빨리 친다.

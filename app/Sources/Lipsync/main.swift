@@ -537,14 +537,24 @@ if let path = value("--transcribe") {
         var opened = "", dismissed = 0
         bubble.onDismiss = { dismissed += 1 }
         let p = OnboardingModel.Permission.mic
-        let size = bubble.measure("마이크 권한이 꺼져 있습니다. 시스템 설정의 마이크 목록에서 Lipsync 를 켜 주세요.",
-                                  action: .init(label: "\(p.rawValue) 설정 열기") { opened = p.pane })
+        // --plain "글": 단추 없이 그 글만 띄운다.
+        let plain = value("--plain")
+        let size = bubble.measure(plain ?? "마이크 권한이 꺼져 있습니다. 시스템 설정의 마이크 목록에서 Lipsync 를 켜 주세요.",
+                                  action: plain == nil ? .init(label: "\(p.rawValue) 설정 열기") { opened = p.pane } : nil)
         let at = CGPoint(x: 700, y: 300)
+        // 밝은 바탕에서 가장자리가 어떻게 보이는지 보려고 뒤에 넉넉한 흰 창을 깐다.
+        let sh = NSScreen.screens.first?.frame.height ?? 0
+        let b = NSWindow(contentRect: NSRect(x: at.x - 60, y: sh - at.y - size.height - 60, width: size.width + 120, height: size.height + 120),
+                         styleMask: .borderless, backing: .buffered, defer: false)
+        b.backgroundColor = .white
+        b.level = .floating
+        b.ignoresMouseEvents = true
+        b.orderFrontRegardless()
         bubble.show(at: at, size: size)
         try? await Task.sleep(for: .seconds(3.5))
         let t = Process()
         t.executableURL = URL(filePath: "/usr/sbin/screencapture")
-        t.arguments = ["-x", "-R", "\(Int(at.x)),\(Int(at.y)),\(Int(size.width)),\(Int(size.height))", out]
+        t.arguments = ["-x", "-R", "\(Int(at.x) - 60),\(Int(at.y) - 60),\(Int(size.width) + 120),\(Int(size.height) + 120)", out]
         try? t.run()
         t.waitUntilExit()
         func press(_ x: CGFloat, _ y: CGFloat) async {
@@ -558,10 +568,14 @@ if let path = value("--transcribe") {
         }
         print("크기 \(Int(size.width))x\(Int(size.height))")
         // 글 자리: 닫히기만 한다.
-        await press(at.x + size.width / 2, at.y + 24)
+        await press(at.x + size.width / 2, at.y + AnswerView.margin + 20)
+        // 그림자만 있는 둘레: 아무 일도 없어야 한다.
+        let before = dismissed
+        await press(at.x + 8, at.y + 8)
+        print("둘레를 누름: 닫힘 \(dismissed - before)번 늘어남")
         print("글을 누름: 연 화면 '\(opened)', 닫힘 \(dismissed)")
         // 단추 자리: 왼쪽 아래.
-        await press(at.x + 70, at.y + size.height - 30)
+        await press(at.x + AnswerView.margin + 60, at.y + size.height - AnswerView.margin - 24)
         print("단추를 누름: 연 화면 '\(opened)', 닫힘 \(dismissed)")
         exit(0)
     }
