@@ -10,7 +10,10 @@ final class PanelModel: ObservableObject {
     @Published var task = ""
     @Published var reply = ""
     /// 지금 하고 있는 단계.
-    @Published var step = ""
+    @Published var step = "" { didSet { waiting = step == Self.yielding } }
+    /// 사용자가 직접 마우스나 키보드를 쓰고 있어 비서가 손을 떼고 기다리는 중이다.
+    @Published private(set) var waiting = false
+    nonisolated static let yielding = "직접 쓰시는 동안 기다리는 중"
     @Published var speaks = false
     /// 여러 일이 겹쳤거나 지켜보는 일이 있을 때의 목록.
     @Published var todos: [(what: String, state: String, note: String)] = []
@@ -93,8 +96,18 @@ struct PanelView: View {
         // 듣기만 하고 있을 때는 알약을 감춘다. 입술의 색으로 켜져 있음을 안다.
         case .listening: live ?? model.todos.first { $0.state == "keep" }?.what ?? (paused ? "멈춰 둔 일이 있어요" : nil)
         case .speaking: status
-        case .working: live ?? passing ?? model.todos.first { $0.state == "now" }?.what ?? (model.task.isEmpty ? status : model.task)
+        // 기다리는 중이라는 것은 잠깐 보였다 사라지지 않고 기다리는 내내 보인다.
+        case .working: live ?? (model.waiting ? model.step : nil) ?? passing ?? model.todos.first { $0.state == "now" }?.what ?? (model.task.isEmpty ? status : model.task)
         }
+    }
+    /// 알약의 색조. 글을 읽지 않고도 누구의 말인지, 비서가 멈춰 있는지 알 수 있게 한다.
+    private var tone: PillTone {
+        if live != nil, model.mode == .listening || model.mode == .working { return .heard }
+        if model.mode == .working ? model.waiting : paused && !keeping { return .held }
+        // 손을 움직이고 있지 않을 때는 물러나 보이게 한다: 계속하는 일의 쉬는 틈, 그리고 일하는 중에 새 단계 없이 시킨 일만 떠 있을 때.
+        if model.mode == .listening && keeping { return .idle }
+        if model.mode == .working && passing == nil { return .idle }
+        return .plain
     }
 
     var body: some View {
@@ -109,21 +122,28 @@ struct PanelView: View {
                 // 겹치는 곳에서는 입술이 알약 위에 온다.
                 .zIndex(1)
             if model.typing {
-                TextField("시킬 일을 입력하세요", text: $model.draft)
-                    .textFieldStyle(.plain).focused($focus).foregroundStyle(.white).frame(width: 300)
-                    .onSubmit {
-                        let t = model.draft
-                        model.draft = ""
-                        model.onTyping(false)
-                        if !t.isEmpty { model.onSubmit(t) }
+                HStack(spacing: 8) {
+                    TextField("시킬 일을 입력하세요", text: $model.draft)
+                        .textFieldStyle(.plain).focused($focus).foregroundStyle(.white).frame(width: 280)
+                        .onSubmit {
+                            let t = model.draft
+                            model.draft = ""
+                            model.onTyping(false)
+                            if !t.isEmpty { model.onSubmit(t) }
+                        }
+                        .onAppear { focus = true }
+                    // Esc 로도, 다른 곳을 눌러도 닫히지만 눈에 보이는 길도 둔다.
+                    Button { model.draft = ""; model.onTyping(false) } label: {
+                        Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.white.opacity(0.85))
+                            .frame(width: 20, height: 20).background(.white.opacity(0.16), in: Circle())
                     }
-                    .onExitCommand { model.onTyping(false) }
-                    .onAppear { focus = true }
-                    .pill().padding(.top, -12)
+                    .buttonStyle(.plain).accessibilityLabel("입력 취소")
+                }
+                .pill(button: true).padding(.top, -12)
             } else if let line {
                 HStack(spacing: 8) {
                     Text(line).lineLimit(1).truncationMode(.head).frame(maxWidth: 320).fixedSize()
-                        .opacity(model.mode == .working && live == nil && passing != nil ? 0.78 : 1)
+                        .opacity(tone == .idle ? 0.82 : 1)
                         .id(line).transition(.opacity)
                     if model.mode == .working || model.mode == .speaking || keeping {
                         Button(action: model.onStop) {
@@ -140,7 +160,8 @@ struct PanelView: View {
                         .buttonStyle(.plain).accessibilityLabel("이어 하기")
                     }
                 }
-                .pill(button: model.mode == .working || model.mode == .speaking || keeping || paused).padding(.top, -12)
+                .pill(button: model.mode == .working || model.mode == .speaking || keeping || paused, tone: tone).padding(.top, -12)
+                .animation(.easeInOut(duration: 0.2), value: tone)
             }
             if model.question != nil || model.todos.count > 1 {
                 VStack(alignment: .leading, spacing: 6) {
@@ -194,13 +215,49 @@ struct PanelView: View {
 
 private extension View {
     /// 캐릭터 아래의 알약 모양 칸.
-    func pill(button: Bool = false) -> some View {
+    /// 검은 바탕은 그대로 두고 옅은 색조와 테두리만 바꾼다. 어떤 화면 위에서도 흰 글자가 읽혀야 한다.
+    func pill(button: Bool = false, tone: PillTone = .plain) -> some View {
         font(.system(size: 12.5, weight: .semibold)).foregroundStyle(.white)
             .padding(.leading, 14).padding(.trailing, button ? 6 : 14).padding(.vertical, 5)
             .frame(minHeight: 30)
+            .background(tone.wash, in: Capsule())
             .background(.black.opacity(0.78), in: Capsule())
-            .overlay(Capsule().strokeBorder(.white.opacity(0.12)))
+            .overlay(Capsule().strokeBorder(tone.edge))
             .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
+    }
+}
+
+/// 알약의 색조.
+enum PillTone {
+    /// 지금 하고 있는 단계. 가장 또렷한 검정.
+    case plain
+    /// 손을 움직이고 있지 않다. 회색으로 물러난다.
+    case idle
+    /// 지금 들리는 말. 입술과 같은 빛깔.
+    case heard
+    /// 비서가 손을 떼고 기다리거나 멈춰 있다.
+    case held
+
+    private static let pink = Color(red: 1.0, green: 0.30, blue: 0.70), violet = Color(red: 0.55, green: 0.30, blue: 1.0)
+    private static let amber = Color(red: 1.0, green: 0.62, blue: 0.10)
+
+    var wash: LinearGradient {
+        let colors: [Color] = switch self {
+        case .plain: [.clear, .clear]
+        case .idle: [.white.opacity(0.30), .white.opacity(0.30)]
+        case .heard: [Self.pink.opacity(0.26), Self.violet.opacity(0.26)]
+        case .held: [Self.amber.opacity(0.24), Self.amber.opacity(0.24)]
+        }
+        return LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing)
+    }
+    var edge: LinearGradient {
+        let colors: [Color] = switch self {
+        case .plain: [.white.opacity(0.12), .white.opacity(0.12)]
+        case .idle: [.white.opacity(0.22), .white.opacity(0.22)]
+        case .heard: [Self.pink.opacity(0.75), Self.violet.opacity(0.75)]
+        case .held: [Self.amber.opacity(0.8), Self.amber.opacity(0.8)]
+        }
+        return LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing)
     }
 }
 
@@ -267,6 +324,26 @@ final class StatusPanel: NSPanel {
     }
 
     override var canBecomeKey: Bool { wantsKey }
+
+    /// 글로 시키는 칸을 열고 닫는다. 열려 있는 동안만 글쇠를 받는다.
+    func typing(_ on: Bool) {
+        guard model.typing != on else { return }
+        model.typing = on
+        wantsKey = on
+        if on { makeKey() } else { model.draft = ""; resignKey(); orderFrontRegardless() }
+    }
+
+    /// 글 칸이 열려 있을 때 Esc 는 칸을 닫는다. 글 칸이 먼저 삼키지 않게 여기서 받는다.
+    override func sendEvent(_ e: NSEvent) {
+        if e.type == .keyDown, e.keyCode == 53, model.typing { return typing(false) }
+        super.sendEvent(e)
+    }
+
+    /// 다른 창을 눌러 글쇠를 잃으면 칸을 닫는다. 열어 둔 채 남지 않게 한다.
+    override func resignKey() {
+        super.resignKey()
+        if model.typing { typing(false) }
+    }
 
     func place() {
         guard let s = homeScreen?.visibleFrame else { return }

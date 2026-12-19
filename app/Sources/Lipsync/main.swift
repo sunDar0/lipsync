@@ -104,6 +104,81 @@ if let path = value("--transcribe") {
         exit(0)
     }
     app.run()
+} else if arguments.first == "--takeover" {
+    // 비서가 일하는 중에 사용자가 마우스를 가져가면 얼마나 기다리는지 잰다. 계산기 창의 숫자 표시 자리를 되풀이해 누른다.
+    // 뒤에 move(옮기기만) · click(누르기) · reflex(빠른 반복 중에 옮기기) 를 준다. 기다릴 시간은 LIPSYNC_AWAY_SEC.
+    let kind = arguments.count > 1 ? arguments[1] : "move"
+    Task { @MainActor in
+        let op = Operator()
+        op.hands.watchUser()
+        var steps: [String] = []
+        op.onStep = { steps.append($0) }
+        let calc = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.calculator")!
+        _ = try? await NSWorkspace.shared.openApplication(at: calc, configuration: .init())
+        try? await Task.sleep(for: .seconds(1.5))
+        guard let win = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? [])
+            .first(where: { $0[kCGWindowOwnerName as String] as? String == "계산기" || $0[kCGWindowOwnerName as String] as? String == "Calculator" }),
+              let b = win[kCGWindowBounds as String] as? [String: CGFloat] else { print("계산기 창을 찾지 못함"); exit(1) }
+        // 숫자 표시 자리. 눌러도 아무 일도 일어나지 않는다.
+        let target = CGPoint(x: b["X"]! + b["Width"]! / 2, y: b["Y"]! + 60)
+        let k = Display.main.pointsPerPixel
+        let was = CGEvent(source: nil)?.location ?? .zero
+        let start = Date()
+        func t() -> String { String(format: "%5.2f초", Date().timeIntervalSince(start)) }
+        // 사용자 흉내: 표식 없는 입력을 보낸다. 마우스를 250pt 끌고 가서 멈춘다.
+        var userDone = Date.distantFuture
+        Task {
+            try? await Task.sleep(for: .seconds(2.2))
+            let src = CGEventSource(stateID: .hidSystemState)
+            for i in 1...25 {
+                let p = CGPoint(x: target.x + CGFloat(i) * 10, y: target.y + CGFloat(i) * 6)
+                CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap)
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+            if kind == "click" {
+                // 계산기 숫자 표시 자리의 다른 곳을 직접 누른다.
+                let p = CGPoint(x: target.x + 70, y: target.y)
+                for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+                    CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap)
+                    try? await Task.sleep(for: .milliseconds(40))
+                }
+            }
+            userDone = Date()
+            print(t(), "사용자가 손을 멈춤")
+        }
+        // 마우스가 누를 자리로 되돌아간 때를 잰다.
+        var back: Date?
+        Task {
+            while true {
+                try? await Task.sleep(for: .milliseconds(15))
+                guard userDone < Date(), back == nil, let at = CGEvent(source: nil)?.location else { continue }
+                if hypot(at.x - target.x, at.y - target.y) < 12 { back = Date(); print(t(), "비서가 마우스를 도로 가져감") }
+            }
+        }
+        for round in 1...40 where back == nil && Date().timeIntervalSince(start) < 40 {
+            _ = try? await op.observe()
+            do {
+                let click: [String: Any] = ["action": "click", "x": target.x / k, "y": target.y / k]
+                let r: Operator.Report
+                if kind == "reflex" {
+                    // 일어나지 않을 변화를 기다리게 해서 누르지는 않고 지켜보기만 하게 한다.
+                    r = try await op.reflex(["seconds": 12, "rules": [["region": ["x": target.x / k - 20, "y": target.y / k - 10, "width": 40, "height": 20],
+                                                                        "when": "change", "percent": 90, "click": ["x": target.x / k, "y": target.y / k]]]])
+                } else {
+                    r = try await op.act(["steps": [click, ["action": "wait", "ms": 500], click, ["action": "wait", "ms": 500]]])
+                }
+                print(t(), "묶음 \(round):", r.text.split(separator: "\n").prefix(4).joined(separator: " | ").prefix(260))
+            } catch { print(t(), "묶음 \(round) 오류:", error.localizedDescription) }
+        }
+        let gap = back.map { $0.timeIntervalSince(userDone) }
+        print(String(format: "결과: 손을 멈춘 뒤 %@ · 기다릴 시간 %.0f초", gap.map { String(format: "%.1f초 만에 도로 가져감", $0) } ?? "끝까지 가져가지 않음", Operator.awayLimit))
+        print("알약 문구:", Set(steps).sorted().joined(separator: " / "))
+        CGWarpMouseCursorPosition(was)
+        NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.calculator").forEach { $0.terminate() }
+        exit(0)
+    }
+    NSApplication.shared.setActivationPolicy(.accessory)
+    NSApplication.shared.run()
 } else if arguments.first == "--node" {
     // 어느 Node.js 를 고르는지 본다. 뒤에 폴더를 주면 그 폴더를 홈으로 여기고 찾는다.
     print(Brain.node(home: arguments.count > 1 ? URL(filePath: arguments[1]) : URL(filePath: NSHomeDirectory())) ?? "없음")
@@ -268,6 +343,51 @@ if let path = value("--transcribe") {
             await shot("pressed-listening")
             exit(0)
         }
+        // --typing: 글로 시키는 칸을 열고 닫는 길을 하나씩 해 본다. Esc, 취소 단추, 말로 시킴(앱이 부르는 것과 같은 호출).
+        if CommandLine.arguments.contains("--typing") {
+            m.mode = .listening; m.hearing = true
+            m.onTyping = { panel.typing($0) }
+            let src = CGEventSource(stateID: .hidSystemState)
+            func grab(_ name: String) {
+                let t = Process()
+                t.executableURL = URL(filePath: "/usr/sbin/screencapture")
+                t.arguments = ["-x", "-R", "\(Int(f.minX)),\(Int(h - f.maxY)),\(Int(f.width)),140", "\(dir)/typing-\(name).png"]
+                try? t.run(); t.waitUntilExit()
+            }
+            @MainActor func open() async { m.onTyping(true); try? await Task.sleep(for: .seconds(0.8)) }
+            await open()
+            print("열림: \(m.typing), 글쇠 받음: \(panel.isKeyWindow)")
+            for ch in [CGKeyCode(0), 1] { for down in [true, false] { CGEvent(keyboardEventSource: src, virtualKey: ch, keyDown: down)?.post(tap: .cghidEventTap); try? await Task.sleep(for: .milliseconds(40)) } }
+            try? await Task.sleep(for: .seconds(0.4))
+            print("친 글: '\(m.draft)'")
+            grab("open")
+            for down in [true, false] { CGEvent(keyboardEventSource: src, virtualKey: 53, keyDown: down)?.post(tap: .cghidEventTap) }
+            try? await Task.sleep(for: .seconds(0.6))
+            print("Esc 뒤: 열림 \(m.typing), 남은 글 '\(m.draft)'")
+            await open()
+            // 취소 단추: 알약 오른쪽 끝.
+            let s = panel.solid
+            let x = CGPoint(x: s.maxX - 28, y: h - s.maxY + 62)
+            let was = CGEvent(source: nil)?.location ?? .zero
+            CGWarpMouseCursorPosition(x)
+            CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: x, mouseButton: .left)?.post(tap: .cghidEventTap)
+            try? await Task.sleep(for: .seconds(0.3))
+            for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+                let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: x, mouseButton: .left)
+                e?.setIntegerValueField(.mouseEventClickState, value: 1)
+                e?.post(tap: .cghidEventTap)
+                try? await Task.sleep(for: .seconds(0.15))
+            }
+            try? await Task.sleep(for: .seconds(0.6))
+            print("취소 단추 뒤: 열림 \(m.typing) (누른 자리 \(Int(x.x)),\(Int(x.y)), 내용 \(panel.solid), 마우스 무시 \(panel.ignoresMouseEvents))")
+            CGWarpMouseCursorPosition(was)
+            await open()
+            panel.typing(false)
+            try? await Task.sleep(for: .seconds(0.4))
+            print("말로 시킨 뒤: 열림 \(m.typing), 글쇠 받음: \(panel.isKeyWindow)")
+            grab("closed")
+            exit(0)
+        }
         // --hover-stop: 정지 단추 위에 마우스를 실제처럼 끌어다 올려 두고, 도움말 풍선 같은 창이 따로 뜨는지 본다.
         if CommandLine.arguments.contains("--hover-stop") {
             m.mode = .working; m.hearing = true; m.task = "크롬에서 오늘 날씨 찾아 줘"
@@ -334,10 +454,25 @@ if let path = value("--transcribe") {
         await talk(true)
         await shot("4-talking-pill")
         await talk(false)
+        try? await Task.sleep(for: .seconds(2.2))
         m.mode = .working; m.task = "크롬에서 오늘 날씨 찾아 줘"; m.step = "크롬 주소창에 검색어 입력"
         await shot("5-working-step")
         try? await Task.sleep(for: .seconds(2.6))
         await shot("6-working-task")
+        m.heard = "아니 서울 말고 부산 날씨"
+        await talk(true)
+        await shot("6b-working-heard")
+        await talk(false)
+        m.step = PanelModel.yielding
+        try? await Task.sleep(for: .seconds(3.2))
+        await shot("6c-working-waiting")
+        m.step = "검색 결과 읽는 중"
+        try? await Task.sleep(for: .seconds(3))
+        m.mode = .listening; m.task = ""; m.step = ""; m.todos = [("크롬에서 오늘 날씨 찾아 줘", "paused", "")]
+        await shot("6d-paused")
+        m.todos = [("쿠키런 크럼블 계속 하기", "keep", "")]
+        await shot("6e-keep-rest")
+        m.todos = []; m.mode = .working; m.task = "크롬에서 오늘 날씨 찾아 줘"
         m.question = "Mail 에서 \"보내기\" 를 누릅니다."
         await shot("7-question")
         let s = panel.solid

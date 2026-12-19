@@ -18,6 +18,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// 멈추라고 할 때까지 되풀이하는 일이 있다. 차례 사이에 쉬는 동안에도 멈출 수 있어야 한다.
     private var keeping: Bool { model.todos.contains { $0.state == "keep" } }
     private var probeTimeUp = false
+    /// 사용자가 정지 단추나 Esc 두 번으로 전부 멈췄다. 다시 시킬 때까지 앱이 스스로 이어 가지 않는다.
+    private var stoppedByUser = false
+    /// 점검 실행: 정지 뒤에 스스로 다시 시작한 횟수.
+    private var resumedAfterStop = 0
     /// 때가 됐지만 아직 시작하지 않은 일정. 사용자가 쓰는 중이거나 비서가 다른 일을 하는 중이라 기다린다.
     private var dues: [Int: Task<Void, Never>] = [:]
     /// 지금 하고 있는 일이 일정으로 시작된 것이면 그 일정.
@@ -308,12 +312,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         model.onAnswer = { [weak self] ok in self?.reply(ok) }
         model.onToggle = { [weak self] in self?.toggleListening() }
         model.onSubmit = { [weak self] t in self?.utterance(t) }
-        model.onTyping = { [weak self] on in
-            guard let self else { return }
-            self.model.typing = on
-            self.panel.wantsKey = on
-            if on { self.panel.makeKey() } else { self.panel.resignKey(); self.panel.orderFrontRegardless() }
-        }
+        model.onTyping = { [weak self] on in self?.panel.typing(on) }
         NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: panel, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.panel.place() }
         }
@@ -371,6 +370,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // 이어지는 말인지는 쉰 시간으로 자르지 않고 Claude 가 정한다. 여기서는 사실만 넘긴다.
         let before = rest == nil ? nil : lastHeard
         if spoken { lastHeard = text }
+        // 사용자가 다시 시켰으니 멈춤은 풀린다.
+        stoppedByUser = false
+        // 말로 시켰으면 열어 둔 글 칸은 쓸 일이 없다.
+        if spoken { panel.typing(false) }
         op.watchHeard(text)
         onboarding?.model.heard = text
         probe?.log("들음: \(text)" + sinceVoice + (before.map { " (앞 말 \"\($0)\" 뒤 \(String(format: "%.1f", rest ?? 0))초)" } ?? ""))
@@ -389,7 +392,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private var lastHeard: String?
 
+    private var lingering: Task<Void, Never>?
+
     private func askClaude(_ text: String, fromApp: Bool = false, before: String? = nil, rest: TimeInterval? = nil, halted: Bool = false) {
+        if fromApp, probeTimeUp { resumedAfterStop += 1; probe?.log("정지 뒤에 앱이 스스로 일을 다시 시킴: \(text.prefix(60))") }
         guard brain.running else {
             setBusy(false)
             show("Claude 와 연결돼 있지 않습니다. 메뉴에서 토큰을 확인해 주세요.")
@@ -499,6 +505,17 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if probe != nil, lastError.isEmpty, !dues.isEmpty || (nextDue.map { $0.timeIntervalSinceNow < 180 } ?? false) { return }
             // 계속하는 일을 정한 시간만큼 돌려 보는 점검이면 차례가 끝나도 그 시간까지 이어 간다.
             if let probe, probe.stopAfter != nil, keeping, !probeTimeUp, lastError.isEmpty { return }
+            // 점검 실행: 정지한 뒤 LIPSYNC_PROBE_LINGER 초 동안 더 지켜보며 스스로 다시 시작하는지 본다.
+            if let probe, probeTimeUp, let linger = ProcessInfo.processInfo.environment["LIPSYNC_PROBE_LINGER"].flatMap(Double.init) {
+                if lingering == nil {
+                    probe.log("정지 뒤 \(Int(linger))초 동안 지켜봄. 남은 목록: " + model.todos.map { "\($0.state)=\($0.what.prefix(30))" }.joined(separator: " | "))
+                    lingering = Task {
+                        try? await Task.sleep(for: .seconds(linger))
+                        probe.finish("정지 뒤 스스로 다시 시작한 횟수 \(resumedAfterStop). 남은 목록: " + model.todos.map { "\($0.state)=\($0.what.prefix(30))" }.joined(separator: " | "), failed: resumedAfterStop > 0)
+                    }
+                }
+                return
+            }
             probe?.finish(lastError.isEmpty ? model.reply : lastError, failed: !lastError.isEmpty)
         case .say(let text):
             guard !stopping else { return }
@@ -510,6 +527,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             probe?.log("목록: " + items.map { "\($0.state)=\($0.what.prefix(40))" }.joined(separator: " | "))
         case .proceed(let text, let after):
             proceeding?.cancel()
+            // 멈춘 뒤에 온 "이어서 하기"는 따르지 않는다. 멈추는 사이 끝나 가던 차례가 보냈을 수 있다.
+            if stoppedByUser {
+                probe?.log("정지 뒤에 온 '이어서 하기'를 버림")
+                return
+            }
             proceeding = Task {
                 try? await Task.sleep(for: .seconds(after))
                 // 사용자가 맥을 쓰는 중이면 화면을 빼앗지 않고 손을 뗄 때까지 기다린다.
@@ -675,8 +697,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         reply(false)
         tasks.values.forEach { $0.cancel() }
         proceeding?.cancel()
+        stoppedByUser = true
         if busy { stopping = true }
-        if busy || keeping { brain.interrupt() }
+        // 일하는 중이 아니어도 알린다. 두뇌가 멈춘 것을 알아야 남은 일을 이어서 시키지 않는다.
+        brain.interrupt()
         model.reply = "멈췄습니다."
     }
 

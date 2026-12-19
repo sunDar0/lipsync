@@ -101,9 +101,19 @@ let nudges = 0
 let trouble = false
 let troubles = 0
 const KEEP_MARK = '[앱 알림] 계속하는 일의 다음 차례다.'
+const NUDGE_MARK = '[앱 알림] 끝났다고 표시되지 않은 할 일이 있다.'
+/** 사용자가 정지 단추나 Esc 두 번으로 전부 멈췄다. 사용자가 다시 시킬 때까지 스스로 이어 가지 않는다. */
+let stopped = false
 const keepText = (t: todos.Todo, more: string) =>
   `${KEEP_MARK}${more}\n${todos.text([t])}\n${work.planText() && work.planText() + '\n'}계획의 '지금 할 것' 맨 위부터 한다. 차례는 '지금 할 것'을 다 했거나 남은 것이 모두 기다려야 하는 것일 때 끝난다. 그때 새로 알게 된 것을 learn 으로 적고 keep 으로 진행을 적은 뒤 마친다. 크게 달라진 것이 없으면 (무시) 만 답한다.`
 function afterTurn(answer: string) {
+  if (stopped) {
+    // 멈추는 사이 끝나 가던 차례가 일을 다시 열어 놓았을 수 있다. 다시 멈춤으로 적고, 이어서 시키지 않는다.
+    todos.pauseAll('사용자가 멈춤')
+    nudges = 0
+    trouble = false
+    return
+  }
   const left = todos.pending()
   if (!left.length) {
     nudges = 0
@@ -146,7 +156,7 @@ function afterTurn(answer: string) {
     say(`아직 끝내지 못한 일이 있어요: ${left.map((t) => t.what).join(', ')}`)
     return
   }
-  send({ t: 'continue', text: `[앱 알림] 끝났다고 표시되지 않은 할 일이 있다. 이미 끝난 것은 todo 로 표시하고, 남은 것은 이어서 한다. 남은 것이 없으면 (무시) 만 답한다.\n${list}` })
+  send({ t: 'continue', text: `${NUDGE_MARK} 이미 끝난 것은 todo 로 표시하고, 남은 것은 이어서 한다. 남은 것이 없으면 (무시) 만 답한다.\n${list}` })
 }
 
 /** 앱이 바로 처리한 명령. 다음 말과 함께 알려 준다. */
@@ -384,6 +394,9 @@ function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow,
     afterHandoff.push(() => onUser(text, screen, fromApp, follow, halted, uid))
     return
   }
+  // 멈추기 전에 예약해 둔 "이어서 하기"가 뒤늦게 오면 버린다. 사용자가 직접 시킨 말이 오면 멈춤은 풀린다.
+  if (fromApp && stopped && (text.startsWith(KEEP_MARK) || text.startsWith(NUDGE_MARK))) return
+  if (!fromApp) stopped = false
   if (halted && unanswered > 0 && !halting) {
     halting = true
     session.interrupt().catch((e) => console.error('중단 실패:', e))
@@ -484,6 +497,7 @@ listen((m) => {
       } else renew()
       return
     case 'interrupt':
+      stopped = true
       if (unanswered > 0 && saids.length && !todos.pending().length) todos.add(saids.join(' / '), 'now')
       todos.pauseAll('사용자가 멈춤')
       if (unanswered > 0) session.interrupt().catch((e) => console.error('중단 실패:', e))

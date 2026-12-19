@@ -7,8 +7,13 @@ final class Hands {
     nonisolated static let mark: Int64 = 0x5650_494C
     private let source = CGEventSource(stateID: .combinedSessionState)
     private var lastUserMove = Date.distantPast
-    /// 사용자가 마지막으로 글쇠나 마우스 버튼을 누른 때. 커서나 앞쪽 창이 바뀌었을 수 있다는 뜻이다.
+    /// 사용자가 마지막으로 손을 댄 때: 글쇠나 마우스 버튼을 눌렀거나, 굴렸거나, 마우스를 일부러 옮겼다.
+    /// 커서나 앞쪽 창이 바뀌었을 수 있고, 사용자가 마우스를 쥐고 있다는 뜻이다.
     private(set) var lastUserPress = Date.distantPast
+    /// 사용자가 마우스를 옮기기 시작한 자리. 책상이 흔들려 조금 밀린 것과 일부러 옮긴 것을 가른다.
+    private var moveFrom = CGPoint.zero
+    /// 이만큼 넘게 옮기면 일부러 가져간 것으로 본다(포인트).
+    private static let taken: CGFloat = 40
     private var monitors: [Any] = []
 
     /// 사용자가 마우스나 키보드를 쓰지 않은 지 얼마나 됐는지.
@@ -18,10 +23,17 @@ final class Hands {
         let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDown, .leftMouseDragged, .rightMouseDown, .scrollWheel, .keyDown]
         if let m = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] e in
             guard e.cgEvent?.getIntegerValueField(.eventSourceUserData) != Hands.mark else { return }
-            let pressed = [.leftMouseDown, .rightMouseDown, .keyDown].contains(e.type)
+            var pressed = [.leftMouseDown, .rightMouseDown, .keyDown, .leftMouseDragged, .scrollWheel].contains(e.type)
+            let at = e.cgEvent?.location
             MainActor.assumeIsolated {
-                self?.lastUserMove = Date()
-                if pressed { self?.lastUserPress = Date() }
+                guard let self else { return }
+                if e.type == .mouseMoved, let at {
+                    // 한동안 가만히 있다가 다시 움직이면 거기서부터 잰다.
+                    if Date().timeIntervalSince(self.lastUserMove) > 0.5 { self.moveFrom = at }
+                    if hypot(at.x - self.moveFrom.x, at.y - self.moveFrom.y) >= Self.taken { pressed = true }
+                }
+                self.lastUserMove = Date()
+                if pressed { self.lastUserPress = Date() }
             }
         }) { monitors.append(m) }
     }

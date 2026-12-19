@@ -21,7 +21,9 @@ final class Operator {
     /// 지금 보고 있는 모니터가 정해졌다.
     var onView: (Display) -> Void = { _ in }
     /// 사용자가 새로 말하면 올라간다. 묶음 실행을 다음 단계 전에 끊는다.
-    var voiceCount = 0
+    var voiceCount = 0 { didSet { heardAt = Date() } }
+    /// 사용자가 마지막으로 말한 때. 그 뒤에 손을 댔는지 가리는 데 쓴다.
+    private var heardAt = Date.distantPast
     /// 점검용: 실제 입력은 하지 않고 검사까지만 한다.
     var dryRun = false
 
@@ -327,32 +329,31 @@ final class Operator {
     private func checkUndisturbed() throws {
         if voiceCount != actVoice { throw Failure("사용자가 새로 말했다. 이어서 전달되는 말을 확인한다.") }
         if hands.lastUserPress > seenAt {
-            throw Failure("사용자가 직접 마우스나 키보드를 눌러서 멈췄다. 새 화면에서 달라진 것을 확인하고 이어 간다.")
+            throw Failure("사용자가 직접 마우스나 키보드를 써서 멈췄다. 새 화면에서 달라진 것을 확인하고 이어 간다.")
         }
         if let seenApp, let now = front, now.processIdentifier != seenApp {
             throw Failure("앞쪽 앱이 '\(now.localizedName ?? "다른 앱")' 로 바뀌어서 멈췄다. 새 화면을 확인하고 원래 앱으로 돌아가 이어 간다.")
         }
     }
 
-    /// 사용자가 직접 눌렀으면 자리를 뺏지 않고 기다린다.
-    /// 비서가 쓰던 창을 그대로 쓰고 있으면 손을 뗄 때까지만, 다른 창으로 옮겨 갔으면 돌아오거나 말하거나 오래 입력이 없을 때까지.
+    /// 사용자가 직접 손을 댔으면 마우스와 자리를 뺏지 않고 기다린다.
+    /// 설정의 시간만큼 입력이 없거나 사용자가 말할 때까지. 같은 창을 쓰고 있어도 마찬가지다: 손을 잠깐 멈춘 틈에 마우스를 도로 가져가지 않는다.
     private func standBy(mine: Int?, voice: Int) async throws -> String? {
         let began = Date()
         var away = false
         while true {
             try Task.checkCancellation()
             if voiceCount != voice { return nil }
-            let elsewhere = frontWindow()?.id != mine
-            if elsewhere { away = true }
-            if !elsewhere, hands.userIdle > 1.5 { break }
-            if elsewhere, hands.userIdle > Self.awayLimit { break }
+            if frontWindow()?.id != mine { away = true }
+            if hands.userIdle > Self.awayLimit { break }
             try await Task.sleep(for: .milliseconds(100))
         }
-        guard away else { return nil }
         let waited = Int(Date().timeIntervalSince(began))
+        let limit = Int(Self.awayLimit)
+        guard away else { return "사용자가 이 창에서 직접 마우스나 키보드를 쓰다가 \(limit)초 동안 입력이 없었다(\(waited)초 기다림). 새 화면에서 달라진 것을 확인하고 이어 간다." }
         return frontWindow()?.id == mine
-            ? "사용자가 다른 창을 직접 쓰다가 돌아왔다(\(waited)초 기다림). 새 화면에서 달라진 것을 확인하고 이어 간다."
-            : "사용자가 다른 창을 직접 쓰다가 \(Int(Self.awayLimit))초 동안 입력이 없었다(\(waited)초 기다림). 사용자가 쓰던 창과 적던 글은 건드리지 않고 이어 간다."
+            ? "사용자가 다른 창을 직접 쓰다가 돌아와 \(limit)초 동안 입력이 없었다(\(waited)초 기다림). 새 화면에서 달라진 것을 확인하고 이어 간다."
+            : "사용자가 다른 창을 직접 쓰다가 \(limit)초 동안 입력이 없었다(\(waited)초 기다림). 사용자가 쓰던 창과 적던 글은 건드리지 않고 이어 간다."
     }
     static var awayLimit: TimeInterval { Double(ProcessInfo.processInfo.environment["LIPSYNC_AWAY_SEC"] ?? "") ?? Prefs.awaySec }
 
@@ -379,6 +380,13 @@ final class Operator {
 
     private func ready() async throws {
         try await guardInput()
+        // 비서가 마지막으로 조작한 뒤, 그리고 시킨 말 뒤에 사용자가 손을 댔고 아직 쓰는 중이면 기다린다.
+        // 그 사이 화면을 다시 보았더라도 마찬가지다. 손을 잠깐 멈춘 틈에 마우스를 도로 가져가지 않는다.
+        if hands.lastUserPress > max(actedAt, heardAt), hands.userIdle < Self.awayLimit {
+            onStep(PanelModel.yielding)
+            let fact = try await standBy(mine: myWindow ?? frontWindow()?.id, voice: voiceCount)
+            throw Failure(fact ?? "사용자가 새로 말했다. 이어서 전달되는 말을 확인한다.")
+        }
         try await hands.yieldToUser()
         try checkUndisturbed()
     }
@@ -585,6 +593,7 @@ final class Operator {
         try await ready()
         let app = front?.processIdentifier
         let voice = voiceCount
+        let mine = frontWindow()?.id
         let reflex = Reflex(display: display, rules: rules, still: still, limit: seconds)
         try await reflex.start()
         let started = Date()
@@ -594,15 +603,21 @@ final class Operator {
             try? await Task.sleep(for: .milliseconds(80))
             if Task.isCancelled { await reflex.stop("사용자가 멈춤") }
             else if voiceCount != voice { await reflex.stop("사용자가 새로 말함") }
-            else if hands.lastUserPress > started { await reflex.stop("사용자가 직접 마우스나 키보드를 누름") }
+            else if hands.lastUserPress > started { await reflex.stop("사용자가 직접 마우스나 키보드를 씀") }
             else if let app, let now = front, now.processIdentifier != app { await reflex.stop("앞쪽 앱이 바뀜") }
             else if Date().timeIntervalSince(started) > seconds + 3 { await reflex.stop("정한 시간이 다 됨") }
         }
         await reflex.stop("")
         try Task.checkCancellation()
+        // 사용자가 손을 대서 멈춘 것이면 손을 뗄 때까지 기다린다. 바로 돌아가면 다음 조작이 마우스를 도로 가져간다.
+        var fact = ""
+        if hands.lastUserPress > started {
+            onStep(PanelModel.yielding)
+            fact = try await standBy(mine: mine, voice: voice).map { "\n" + $0 } ?? ""
+        }
         await eyes.settle()
         let o = try await observe(display)
-        return Report(text: reflex.summary() + "\n\n" + o.text, image: o.image)
+        return Report(text: reflex.summary() + fact + "\n\n" + o.text, image: o.image)
     }
 
     func act(_ args: [String: Any]) async throws -> Report {
@@ -681,7 +696,7 @@ final class Operator {
             }
         }
         if hands.lastUserPress > seenAt {
-            onStep("직접 쓰시는 동안 기다리는 중")
+            onStep(PanelModel.yielding)
             if let fact = try await standBy(mine: mine, voice: voice) { log.append(fact) }
         }
         await eyes.settle()
@@ -1151,9 +1166,11 @@ final class Operator {
     private func openApp(_ name: String) async throws -> String {
         guard let url = findApp(name) else { throw Failure("'\(name)' 앱을 찾지 못했습니다.") }
         if dryRun { return "open_app \(url.lastPathComponent)" }
-        // 사용자가 방금 직접 누른 창에서 앞자리를 뺏지 않는다.
+        // 사용자가 방금 직접 쓴 창에서 앞자리를 뺏지 않는다. 손을 뗄 때까지 기다린 뒤 화면을 다시 보게 한다.
         if hands.lastUserPress > seenAt {
-            throw Failure("사용자가 직접 마우스나 키보드를 눌러서 멈췄다. 새 화면에서 달라진 것을 확인하고 이어 간다.")
+            onStep(PanelModel.yielding)
+            let fact = try await standBy(mine: frontWindow()?.id, voice: voiceCount)
+            throw Failure(fact ?? "사용자가 새로 말했다. 이어서 전달되는 말을 확인한다.")
         }
         let config = NSWorkspace.OpenConfiguration()
         config.activates = true
