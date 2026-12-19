@@ -176,6 +176,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // 이어지는 말인지는 쉰 시간으로 자르지 않고 Claude 가 정한다. 여기서는 사실만 넘긴다.
         let before = rest == nil ? nil : lastHeard
         if spoken { lastHeard = text }
+        op.watchHeard(text)
         probe?.log("들음: \(text)" + sinceVoice + (before.map { " (앞 말 \"\($0)\" 뒤 \(String(format: "%.1f", rest ?? 0))초)" } ?? ""))
         model.heard = text
         haltTimer?.cancel()
@@ -326,6 +327,24 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func perform(_ id: Int, _ name: String, _ args: [String: Any]) {
         guard !stopping else { return brain.result(id: id, text: "사용자가 멈췄다.", image: nil, error: true) }
         // 화면만 보는 것은 조작의 줄에 세우지 않는다. 조작이 도는 동안에도 계획 담당이 볼 수 있다.
+        if name == "watch_me" {
+            let on = args["on"] as? Bool ?? true
+            probe?.log("지켜보기 \(on ? "시작" : "끝")")
+            spawn {
+                do {
+                    let r = on ? await self.op.watchStart() : try await self.op.watchStop()
+                    if !on { self.probe?.log(String(r.text.prefix(2400))) }
+                    self.brain.result(id: id, text: r.text, image: r.image, error: r.failed, place: nil)
+                } catch {
+                    self.brain.result(id: id, text: error.localizedDescription, image: nil, error: true)
+                }
+            }
+            return
+        }
+        // 사용자가 직접 해 보이는 동안에는 손대지 않는다.
+        if op.watching, ["act", "reflex"].contains(name) {
+            return brain.result(id: id, text: "사용자가 직접 하는 것을 지켜보는 중이라 조작하지 않는다. 끝내려면 watch_me 를 off 로 부른다.", image: nil, error: true)
+        }
         if name == "peek" {
             spawn {
                 do {

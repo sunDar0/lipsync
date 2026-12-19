@@ -504,6 +504,174 @@ final class Operator {
         return CGPoint(x: r.midX, y: r.midY)
     }
 
+    // MARK: - 지켜보기
+
+    /// 사용자가 직접 해 보이는 것을 지켜본 기록. 무엇을 눌렀고 화면이 어떻게 바뀌었는지만 사실대로 적는다. 뜻은 모델이 읽는다.
+    private final class Witness {
+        let began = Date()
+        var lines: [String] = []
+        /// 이름을 알 수 없는 자리를 눌렀을 때, 그 둘레를 찍은 그림.
+        var crops: [CGImage] = []
+        var monitor: Any?
+        /// 단축키가 아닌 글쇠는 내용을 남기지 않고 몇 번 눌렀는지만 센다.
+        var typed = 0
+        var down: CGPoint?
+        var lastScroll = Date.distantPast
+        var known: [String] = []
+        var window = ""
+        var result: Task<Void, Never>?
+    }
+    private var witness: Witness?
+    var watching: Bool { witness != nil }
+
+    func watchStart() async -> Report {
+        if witness != nil { return Report(text: "이미 지켜보는 중이다.") }
+        let w = Witness()
+        witness = w
+        _ = try? await observe()
+        w.known = choices()
+        w.window = "\(scene.app) / \(scene.window)"
+        w.lines.append("0초 시작. 앞 창: \(w.window)")
+        let mask: NSEvent.EventTypeMask = [.leftMouseDown, .leftMouseUp, .rightMouseDown, .keyDown, .scrollWheel]
+        w.monitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] e in
+            guard e.cgEvent?.getIntegerValueField(.eventSourceUserData) != Hands.mark, let at = e.cgEvent?.location else { return }
+            let (type, code, flags) = (e.type, e.type == .keyDown ? e.keyCode : 0, e.modifierFlags)
+            MainActor.assumeIsolated { self?.witnessed(type, at: at, code: code, flags: flags) }
+        }
+        return Report(text: "지켜보기 시작. 사용자가 다 했다고 할 때까지 조작하지 않는다. 지금은 짧게만 답하고 마친다.")
+    }
+
+    /// 지켜보는 중에 들린 말. 그 순간의 동작과 나란히 적어 둔다.
+    func watchHeard(_ text: String) {
+        guard let w = witness else { return }
+        flushTyped(w)
+        note(w, "사용자의 말: \(text)")
+    }
+
+    func watchStop() async throws -> Report {
+        guard let w = witness else { return Report(text: "지켜보고 있지 않았다.", failed: true) }
+        if let m = w.monitor { NSEvent.removeMonitor(m) }
+        flushTyped(w)
+        await w.result?.value
+        witness = nil
+        let o = try await observe()
+        var text = "[사용자가 직접 한 것. 앱이 본 사실만 적었다. 좌표는 화면 그림 기준이다]\n" + w.lines.joined(separator: "\n")
+        text += "\n\n글로 입력한 내용은 기록하지 않았다. 화면에 남은 결과로 읽는다."
+        if !w.crops.isEmpty { text += "\n붙인 그림은 이름을 알 수 없던 자리를 눌렀을 때 그 둘레를 찍은 것이다. 번호는 기록의 '그림 #' 과 같고, 누른 자리는 가운데 동그라미다." }
+        text += "\n\n[지금 화면]\n" + o.text
+        return Report(text: text, image: Self.sheet(w.crops) ?? o.image)
+    }
+
+    private func note(_ w: Witness, _ s: String) {
+        guard w.lines.count < 140 else { return }
+        w.lines.append(String(format: "%.0f초 ", Date().timeIntervalSince(w.began)) + s)
+    }
+
+    private func flushTyped(_ w: Witness) {
+        if w.typed > 0 { note(w, "글쇠로 \(w.typed)번 입력") }
+        w.typed = 0
+    }
+
+    private func witnessed(_ type: NSEvent.EventType, at p: CGPoint, code: UInt16, flags: NSEvent.ModifierFlags) {
+        guard let w = witness, let d = Display.containing(p) else { return }
+        let k = d.pointsPerPixel
+        let spot = CGPoint(x: (p.x - d.bounds.minX) / k, y: (p.y - d.bounds.minY) / k)
+        let here = "(\(Int(spot.x)),\(Int(spot.y)))"
+        switch type {
+        case .leftMouseDown, .rightMouseDown:
+            flushTyped(w)
+            w.down = p
+            let slot = w.lines.count
+            note(w, "\(type == .rightMouseDown ? "오른쪽 누름" : "누름") \(here)")
+            guard w.lines.count > slot else { return }
+            Task {
+                // 누른 직후라 화면은 아직 누르기 전 모습에 가깝다. 바뀌기 전에 그림부터 찍어 둔다.
+                let crop = try? await eyes.shot(d, region: CGRect(x: max(0, spot.x - 160), y: max(0, spot.y - 100), width: 320, height: 200))
+                let under = await elements.hit(p)
+                var names = under?.secure == true ? ["(비밀번호 입력란)"] : (under?.names ?? []).filter { !$0.isEmpty }
+                if names.isEmpty {
+                    let area = CGRect(x: max(0, spot.x - 130), y: max(0, spot.y - 50), width: 260, height: 100)
+                    names = await readText(d, area).sorted { hypot($0.box.midX - spot.x, $0.box.midY - spot.y) < hypot($1.box.midX - spot.x, $1.box.midY - spot.y) }.prefix(3).map(\.text)
+                    if w.crops.count < 8, let c = crop {
+                        w.crops.append(c.image)
+                        w.lines[slot] += " 그림 #\(w.crops.count)"
+                    }
+                    if !names.isEmpty { w.lines[slot] += " 둘레에 적힌 글: " + names.map { "'\($0)'" }.joined(separator: ", ") }
+                } else {
+                    w.lines[slot] += " " + names.prefix(3).map { "'\($0)'" }.joined(separator: ", ")
+                }
+            }
+            after(w)
+        case .leftMouseUp:
+            if let from = w.down, hypot(p.x - from.x, p.y - from.y) > 12 {
+                let a = CGPoint(x: (from.x - d.bounds.minX) / k, y: (from.y - d.bounds.minY) / k)
+                note(w, "끌기 (\(Int(a.x)),\(Int(a.y))) → \(here)")
+                after(w)
+            }
+            w.down = nil
+        case .keyDown:
+            let held = [(NSEvent.ModifierFlags.command, "cmd"), (.control, "ctrl"), (.option, "alt"), (.shift, "shift")].filter { flags.contains($0.0) }.map(\.1)
+            let name = Hands.keyName(code) ?? ""
+            let special = ["return", "tab", "esc", "delete", "forwarddelete", "up", "down", "left", "right", "home", "end", "pageup", "pagedown"].contains(name) || name.hasPrefix("f") && name.count > 1
+            // 글의 내용은 남기지 않는다. 단축키와 기능 글쇠만 이름으로 적는다.
+            // alt 는 특수 문자를 넣을 때도 쓰므로 글 입력으로 본다.
+            if !name.isEmpty, special || held.contains("cmd") || held.contains("ctrl") {
+                flushTyped(w)
+                note(w, "글쇠 " + (held + [name]).joined(separator: "+"))
+                after(w)
+            } else {
+                w.typed += 1
+            }
+        case .scrollWheel:
+            if Date().timeIntervalSince(w.lastScroll) > 1.5 { note(w, "스크롤 \(here)") }
+            w.lastScroll = Date()
+        default: break
+        }
+    }
+
+    /// 동작이 잠잠해지면 화면에서 달라진 것을 적는다.
+    private func after(_ w: Witness) {
+        w.result?.cancel()
+        w.result = Task {
+            try? await Task.sleep(for: .milliseconds(900))
+            guard !Task.isCancelled, witness === w, (try? await observe()) != nil else { return }
+            let now = choices()
+            let fresh = now.filter { !w.known.contains($0) }
+            let place = "\(scene.app) / \(scene.window)"
+            var s: [String] = []
+            if place != w.window { s.append("앞 창이 \(place) (으)로 바뀜") }
+            if (1...12).contains(fresh.count) { s.append("새로 나타난 것: " + fresh.map { "'\($0)'" }.joined(separator: ", ")) }
+            else if fresh.count > 12 { s.append("화면이 크게 바뀜") }
+            if !s.isEmpty { note(w, "  ⇒ " + s.joined(separator: ". ")) }
+            w.known = now
+            w.window = place
+        }
+    }
+
+    /// 여러 장의 작은 그림을 번호를 붙여 한 장으로 모은다.
+    private static func sheet(_ crops: [CGImage]) -> String? {
+        guard !crops.isEmpty else { return nil }
+        let (cw, ch, cols) = (320, 200, crops.count > 1 ? 2 : 1)
+        let rows = (crops.count + cols - 1) / cols
+        let image = NSImage(size: NSSize(width: cw * cols, height: ch * rows))
+        image.lockFocus()
+        NSColor.black.setFill()
+        NSRect(x: 0, y: 0, width: cw * cols, height: ch * rows).fill()
+        for (i, c) in crops.enumerated() {
+            let r = NSRect(x: (i % cols) * cw, y: (rows - 1 - i / cols) * ch, width: cw, height: ch)
+            NSImage(cgImage: c, size: r.size).draw(in: r.insetBy(dx: 1, dy: 1))
+            NSColor.systemRed.setStroke()
+            let ring = NSBezierPath(ovalIn: NSRect(x: r.midX - 14, y: r.midY - 14, width: 28, height: 28))
+            ring.lineWidth = 2
+            ring.stroke()
+            let label = NSAttributedString(string: " #\(i + 1) ", attributes: [.font: NSFont.boldSystemFont(ofSize: 15), .foregroundColor: NSColor.white, .backgroundColor: NSColor.systemRed])
+            label.draw(at: NSPoint(x: r.minX + 4, y: r.maxY - 22))
+        }
+        image.unlockFocus()
+        guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        return Eyes.jpeg(cg)
+    }
+
     /// 누르려던 자리의 모습이 모델이 본 것과 달라졌다.
     private struct Moved: LocalizedError {
         var errorDescription: String? { "그 자리의 화면이 바뀌었습니다. 새 화면을 보고 다시 정한다." }

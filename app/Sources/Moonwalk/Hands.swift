@@ -179,6 +179,9 @@ final class Hands {
         event?.post(tap: .cghidEventTap)
     }
 
+    /// 글쇠 번호의 이름. 사용자가 누른 단축키를 적을 때 쓴다.
+    static func keyName(_ code: CGKeyCode) -> String? { codes.first { $0.value == code }?.key }
+
     private static let codes: [String: CGKeyCode] = {
         var m: [String: Int] = [
             "return": kVK_Return, "tab": kVK_Tab, "space": kVK_Space, "delete": kVK_Delete, "forwarddelete": kVK_ForwardDelete,
