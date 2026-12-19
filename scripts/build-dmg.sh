@@ -51,4 +51,7 @@ mount=""
 rm -f "$dmg"
 hdiutil convert -quiet "$work/rw.dmg" -format UDZO -imagekey zlib-level=9 -o "$dmg"
 hdiutil verify -quiet "$dmg"
+# DMG 파일 자체에도 앱 아이콘을 입힌다. 파일 내용이 아니라 이 맥의 파일 속성에 붙는 것이라, 내려받은 파일에는 따라가지 않는다.
+osascript -l JavaScript -e 'ObjC.import("AppKit"); function run(a) { return $.NSWorkspace.sharedWorkspace.setIconForFileOptions($.NSImage.alloc.initWithContentsOfFile(a[0]), a[1], 0) }' \
+  "$root/app/AppIcon.icns" "$dmg" >/dev/null
 echo "완성: $dmg ($(du -h "$dmg" | cut -f1 | tr -d ' '))"
