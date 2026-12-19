@@ -140,6 +140,7 @@ function facts(answer?: string): string {
     keeping && `계속하는 일은 차례로 나누어 한다. 비서가 이번 차례를 마치면 앱이 ${keeping.wait ?? 3}초 뒤에 다음 차례를 저절로 시킨다. 차례를 마치는 것은 그만두는 것이 아니다.`,
     `앞에 있는 프로그램: ${app || '모름'}`,
     note && `이 프로그램의 노트:\n${note}`,
+    `노트가 있는 프로그램: ${notes.names().join(', ') || '없음'}`,
     `비서가 이번에 한 일:\n${log.length ? log.map((l, i) => `${i + 1}. ${l}`).join('\n') : '아직 없음'}`,
     planner.whole() && `계획 담당의 일지:\n${planner.whole()}`,
     answer !== undefined && `비서가 하려는 답: ${answer || '(말없이 끝내려 함)'}`,

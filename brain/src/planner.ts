@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
 import { learnTool, role } from './advisor.ts'
+import * as notes from './notes.ts'
 import { PLANNER_PROMPT } from './prompt.ts'
 import { callApp, send } from './wire.ts'
 
@@ -95,6 +96,12 @@ const makeDesk = (app: () => string, keep: () => boolean) => createSdkMcpServer(
       },
     ),
     learnTool(),
+    tool(
+      'read_note',
+      '프로그램의 노트를 읽는다. 앞에 있는 프로그램의 노트는 이미 적혀 온다. 이 일에 쓸 다른 프로그램의 것을 볼 때 쓴다.',
+      { app: z.string().min(1).max(60) },
+      async ({ app }) => ({ content: [{ type: 'text' as const, text: notes.read(app) || `'${app}' 노트는 없다.` }] }),
+    ),
     tool(
       'plan',
       '일지를 고쳐 적는다. 적은 것이 비서에게 조작할 때마다 보인다. 한 번 볼 때마다 한 번 부른다.',

@@ -82,6 +82,15 @@ export function learn(app: string, add: { kind: Kind; text: string }[], remove: 
   return `'${next.app}' 노트를 고쳤다.\n${numbered(next)}`
 }
 
+/** 노트가 있는 프로그램의 이름들. */
+export function names(): string[] {
+  try {
+    return load().map((n) => n.app)
+  } catch {
+    return []
+  }
+}
+
 /** 감독에게 보일 이 프로그램의 노트. */
 export function read(app: string): string {
   try {

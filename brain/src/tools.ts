@@ -25,7 +25,6 @@ const step = z.object({
   name: z.string().optional().describe('open_app: 앱 이름. click: 누르려는 대상의 이름'),
   url: z.string().optional(),
   ms: z.number().int().min(50).max(5000).optional(),
-  risky: z.string().optional().describe('되돌리기 어려운 동작이면 무엇이 일어나는지 한국어로'),
 })
 
 /** 이번 일에서 실제로 성공한 조작이 있었는지. 해 보지 않은 방법은 저장하지 못하게 한다. */
@@ -47,7 +46,7 @@ function note(line: string) {
 type Step = z.infer<typeof step>
 /** 감독이 읽을 수 있게 조작 하나를 한 줄로 적는다. */
 const brief = (s: Step) =>
-  [s.action, s.name, s.path, s.keys, s.url, s.text && `"${s.text.slice(0, 60)}"`, s.target !== undefined && `요소 ${s.target}`, s.x !== undefined && `(${Math.round(s.x)}, ${Math.round(s.y ?? 0)})`, s.risky && `위험: ${s.risky}`]
+  [s.action, s.name, s.path, s.keys, s.url, s.text && `"${s.text.slice(0, 60)}"`, s.target !== undefined && `요소 ${s.target}`, s.x !== undefined && `(${Math.round(s.x)}, ${Math.round(s.y ?? 0)})`]
     .filter(Boolean).join(' ')
 
 let onForget: (gone: ((e: history.Entry) => boolean) | null) => void = () => {}
@@ -63,8 +62,9 @@ async function forward(name: AppTool, args: unknown) {
     const why = (args as { why?: string }).why
     const expect = (args as { expect?: string }).expect
     const seen = (args as { seen?: string[] }).seen
+    const risky = (args as { risky?: string }).risky
     if (seen?.length) work.sawMore(seen)
-    work.record(`조작${why ? `(뜻: ${why})` : ''}${expect ? `(예상: ${expect})` : ''}: ${steps.map(brief).join(' → ')} ⇒ ${r.error ? '실패' : '됨'}${r.place ? `, 앞 창: ${r.place.app} ${r.place.window}` : ''}${/^\d+\. 실패.*$/m.exec(r.text)?.[0] ? ` (${/^\d+\. 실패.*$/m.exec(r.text)![0]})` : ''}`)
+    work.record(`조작${risky ? `(위험: ${risky})` : ''}${why ? `(뜻: ${why})` : ''}${expect ? `(예상: ${expect})` : ''}: ${steps.map(brief).join(' → ')} ⇒ ${r.error ? '실패' : '됨'}${r.place ? `, 앞 창: ${r.place.app} ${r.place.window}` : ''}${/^\d+\. 실패.*$/m.exec(r.text)?.[0] ? ` (${/^\d+\. 실패.*$/m.exec(r.text)![0]})` : ''}`)
     if (r.place?.app) work.setFront(r.place.app)
     if (!r.error) {
       acted = true
@@ -98,6 +98,7 @@ export const makeMacServer = () => createSdkMcpServer({
       '맥을 조작한다. steps 를 순서대로 실행하고 단계별 결과와 새 화면을 돌려준다. 한 단계가 실패하면 거기서 멈춘다.',
       {
         steps: z.array(step).min(1).max(20),
+        risky: z.string().max(120).describe('이 조작이 되돌릴 수 없는 일을 하면 무엇이 일어나는지 한국어로 한 줄: 다른 사람에게 보내기나 게시, 지우기, 값 치르기, 모아 둔 것(돈, 재화, 아이템, 횟수)을 써서 없애기. 앱이 실행 전에 사용자에게 승인을 받는다. 그런 일이 없거나, 사용자가 이번 일에서 그 범위를 이미 허락했으면 빈 글'),
         why: z.string().max(120).optional().describe('이 조작으로 무엇을 이루려는지 한 줄. 뻔한 조작이면 비운다. 감독이 당신의 뜻을 알 수 있게 한다'),
         seen: z.array(z.string().max(80)).max(8).optional().describe('계획에 없는데 화면에서 새로 본 할 것, 또는 계획이 화면과 어긋난 것. 계획 담당에게 넘어간다. 없으면 비운다'),
         expect: z.string().max(120).optional().describe('처음 해 보거나 효과를 확실히 모르는 조작일 때: 무엇이 어떻게 바뀔 것으로 보는지. 결과가 오면 이것과 견준다'),
@@ -280,6 +281,12 @@ export const makeMacServer = () => createSdkMcpServer({
           send({ t: 'step', text: `배운 것을 적었어요: ${app}` })
           return text
         }),
+    ),
+    tool(
+      'read_note',
+      '프로그램의 노트를 읽는다. 앞에 나와 있는 프로그램의 노트는 저절로 붙어 오니, 아직 열지 않은 프로그램의 것을 미리 볼 때 쓴다.',
+      { app: z.string().min(1).max(60).describe('[노트가 있는 프로그램]에 적힌 이름 그대로') },
+      async ({ app }) => local(() => notes.read(app) || `'${app}' 노트는 없다. 있는 노트: ${notes.names().join(', ') || '없음'}`),
     ),
     tool(
       'read_guide',

@@ -29,6 +29,8 @@ final class Operator {
     private var shot: Eyes.Shot?
     private var lastApp: NSRunningApplication?
     private var touched: Display?
+    /// 이번 조작 묶음을 사용자가 이미 승인했는지. 한 묶음에 두 번 묻지 않는다.
+    private var cleared = false
 
     struct Report {
         var text: String
@@ -366,7 +368,7 @@ final class Operator {
 
     func act(_ args: [String: Any]) async throws -> Report {
         // 좌표는 모델이 마지막으로 본 그림 기준이다. 조작하는 사이 화면을 다시 보아도 흔들리지 않게 먼저 바꿔 둔다.
-        let steps = (plain(args["steps"] ?? []) as? [[String: Any]]) ?? []
+        var steps = (plain(args["steps"] ?? []) as? [[String: Any]]) ?? []
         let voice = voiceCount
         actVoice = voice
         let before = frontWindow()?.id
@@ -375,8 +377,17 @@ final class Operator {
         let wasWritten = canvas ? written : []
         var view = shot?.display ?? frontDisplay()
         touched = nil
+        cleared = false
         var log: [String] = []
         var failed = false
+        // 모델이 되돌릴 수 없다고 적은 묶음은 하나도 실행하기 전에 승인을 받는다.
+        if let risk = (args["risky"] as? String).flatMap({ $0.isEmpty ? nil : $0 }) {
+            do { try await confirm(risk); cleared = true } catch let e as Failure {
+                log.append("실행하지 않음: \(e.localizedDescription)")
+                failed = true
+                steps = []
+            }
+        }
         for (i, s) in steps.enumerated() {
             try Task.checkCancellation()
             if voiceCount != voice {
@@ -385,6 +396,8 @@ final class Operator {
             }
             do {
                 let begin = Date()
+                let held = frontWindow()
+                let open = Set(windows().map(\.id))
                 let done = try await run(s)
                 let ran = Date()
                 // 새 창이 앞에 나왔으면 그 창의 모니터를, 아니면 방금 손댄 모니터를 본다.
@@ -398,6 +411,12 @@ final class Operator {
                 // 닫고 나면 탭과 창의 자리가 밀린다. 안 보고 이어 가면 엉뚱한 것을 닫는다.
                 if i < steps.count - 1, closes(s) {
                     log.append("\(i + 2)번부터 실행하지 않음: 닫은 뒤에는 자리가 바뀐다. 새 화면에서 다음 대상을 확인하고 이어 간다.")
+                    break
+                }
+                // 누른 자리가 다른 창이어서 앞 창이 바뀌었으면, 모델이 보지 못한 창에 이어서 입력하게 된다.
+                // 누르기가 새로 띄운 창(대화 상자, 팝업)은 모델이 알고 연 것이라 막지 않는다.
+                if i < steps.count - 1, s["action"] as? String == "click", let held, let now = frontWindow(), now.id != held.id, open.contains(now.id) {
+                    log.append("\(i + 2)번부터 실행하지 않음: 방금 누르기로 앞 창이 '\(held.title)' 에서 '\(now.title)' (으)로 바뀌었다. 새 화면에서 어느 창인지 확인하고 이어 간다.")
                     break
                 }
             } catch is CancellationError {
@@ -582,6 +601,7 @@ final class Operator {
     }
 
     private func confirm(_ what: String) async throws {
+        if cleared { return }
         guard await approve(what) else { throw Failure("사용자가 승인하지 않았습니다: \(what). 다시 시도하지 않는다.") }
         try Task.checkCancellation()
     }

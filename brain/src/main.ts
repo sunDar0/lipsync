@@ -374,6 +374,9 @@ function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow,
   shownIndex = guides
   const [, app = '', window = ''] = screen.text.match(/^이 모니터의 앞쪽 앱: (.*?)(?: \/ 창: (.*))?$/m) ?? []
   const own = notes.forPlace({ app, window, document: '' })
+  // 앞에 있지 않은 프로그램에 대해 아는 것도 쓸 수 있게, 노트가 있는 프로그램의 이름을 알려 준다.
+  const noted = notes.names()
+  const have = noted.length ? `[노트가 있는 프로그램] ${noted.join(', ')}\n\n` : ''
   const lessons = own ? `${own}\n\n` : ''
   const done = asides.length ? `[앱이 바로 처리한 명령. 이미 끝났다]\n${asides.join('\n')}\n\n` : ''
   asides = []
@@ -382,7 +385,7 @@ function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow,
   const label = fromApp ? '앱이 보낸 소식' : halted ? '사용자가 말해서 앱이 조작을 멈췄다' : during ? '하던 일 도중에 들어온 사용자의 말' : '사용자의 말'
   // 말이 끊겨 들어왔는지는 사실만 알려 주고 비서가 정한다.
   const gap = !fromApp && follow ? `\n(바로 앞에 들은 말: "${follow.before}". 그 말이 끝나고 ${follow.after.toFixed(1)}초 뒤에 이 말이 시작됐다.)` : ''
-  const body = `${carryOver}${done}${known}${lessons}${plan}[지금] ${new Date().toLocaleString('sv-SE')}\n\n[${label}]\n${text}${gap}\n\n[현재 화면]\n${screen.text}`
+  const body = `${carryOver}${done}${known}${have}${lessons}${plan}[지금] ${new Date().toLocaleString('sv-SE')}\n\n[${label}]\n${text}${gap}\n\n[현재 화면]\n${screen.text}`
   carryOver = ''
   const repeat = text.startsWith(KEEP_MARK)
   if (!repeat) saids.push(fromApp ? text.split('\n')[0]!.slice(0, 120) : text)
