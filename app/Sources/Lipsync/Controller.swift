@@ -402,10 +402,13 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if fromApp { voice.clear() } else { voice.mark(uid) }
         model.step = ""
         lastError = ""
+        let fresh = !busy
         setBusy(true)
         Task {
             do {
                 let o = try await op.prepared()
+                // 새 일이면 지금 화면을 기억해 둔다. 끝난 뒤 어디가 바뀌었는지 보고 답을 그 옆에 둔다.
+                if fresh { await op.remember() }
                 var screen: [String: Any] = ["text": o.text]
                 screen["image"] = o.image
                 brain.user(text, screen: screen, fromApp: fromApp, before: before, rest: rest, halted: halted, uid: fromApp ? nil : uid)

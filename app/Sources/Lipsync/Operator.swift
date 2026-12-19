@@ -116,33 +116,61 @@ final class Operator {
         return all.isEmpty ? "지금 가려 둔 것은 없다." : "지금 가려 둔 것: " + all.joined(separator: ", ")
     }
 
-    /// 답을 띄울 자리를 고른다. 일하던 창이 화면을 다 채우지 않으면 그 창을 가리지 않게 창 바로 옆에 두고,
-    /// 화면을 채운 창이면 마지막으로 일한 자리(near, 없으면 마우스)에서 말풍선이 나오게 한다. 돌려주는 것은 왼쪽 위 좌표다.
+    /// 화면을 가로 240 칸의 흑백으로 줄인 것. 줄은 위에서 아래로 놓인다.
+    private struct Gray {
+        static let w = 240
+        let display: Display
+        let h: Int
+        let cells: [UInt8]
+    }
+    /// 일을 시작할 때의 화면. 끝났을 때와 견주어 어디가 바뀌었는지(결과물이 어디인지) 안다.
+    private var began: Gray?
+
+    private func gray(_ display: Display) async -> Gray? {
+        guard let image = try? await eyes.shot(display).image else { return nil }
+        let w = Gray.w, h = max(1, Int(CGFloat(w) * display.bounds.height / display.bounds.width))
+        var raw = [UInt8](repeating: 0, count: w * h)
+        guard let ctx = CGContext(data: &raw, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(),
+                                  bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
+        ctx.interpolationQuality = .low
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        // 비트맵의 첫 줄이 화면의 맨 위가 되도록 맞춘다. 줄 순서는 한 줄을 칠해 보아 확인한다.
+        var probe = [UInt8](repeating: 0, count: w * 2)
+        if let c = CGContext(data: &probe, width: w, height: 2, bitsPerComponent: 8, bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(),
+                             bitmapInfo: CGImageAlphaInfo.none.rawValue) {
+            c.setFillColor(gray: 1, alpha: 1)
+            c.fill(CGRect(x: 0, y: 1, width: w, height: 1))
+            // 위쪽 줄(y = 1)을 칠했는데 배열의 뒤쪽이 밝으면 배열은 아래에서 위로 놓인 것이다.
+            if probe[0] == 0 { raw = stride(from: h - 1, through: 0, by: -1).flatMap { raw[$0 * w..<($0 + 1) * w] } }
+        }
+        return Gray(display: display, h: h, cells: raw)
+    }
+
+    /// 일을 시작할 때 화면을 기억해 둔다.
+    func remember() async { began = await gray(shot?.display ?? frontDisplay()) }
+
+    /// 답을 띄울 자리를 고른다. 돌려주는 것은 왼쪽 위 좌표다.
+    /// 일하던 창이 화면을 다 채우지 않으면 창 바깥 옆에 둔다. 화면을 채운 창이면 결과물(일하는 동안 바뀐 곳)에서 가장 가까운 빈 곳에 두고,
+    /// 빈 곳이 없으면 마우스 근처에 둔다. near 는 마지막으로 누른 자리다.
     func quietSpot(for size: CGSize, near: CGPoint?, avoiding busy: [CGRect]) async -> CGPoint {
         let display = near.flatMap { Display.containing($0) } ?? shot?.display ?? frontDisplay()
         let b = display.bounds
         let fallback = CGPoint(x: b.midX - size.width / 2, y: b.minY + 150)
-        guard let image = try? await eyes.shot(display).image else { return fallback }
-        // 작은 흑백 그림으로 줄여, 칸마다 이웃과의 밝기 차이를 모은다. 차이가 클수록 무언가 그려진 곳이다.
-        let w = 240, h = max(1, Int(240 * b.height / b.width))
-        var gray = [UInt8](repeating: 0, count: w * h)
-        guard let ctx = CGContext(data: &gray, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(),
-                                  bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return fallback }
-        ctx.interpolationQuality = .low
-        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
-        // 누적 합으로 네모 안의 합을 바로 구한다. 비트맵은 아래가 0 번 줄이라 위아래를 뒤집어 읽는다.
+        guard let now = await gray(display) else { return fallback }
+        let w = Gray.w, h = now.h
+        let sx = CGFloat(w) / b.width, sy = CGFloat(h) / b.height
+        // 칸마다 이웃과의 밝기 차이를 누적 합으로 모은다. 차이가 없는 곳이 빈 곳이다.
         var sum = [Int](repeating: 0, count: (w + 1) * (h + 1))
         for y in 0..<h {
             var row = 0
             for x in 0..<w {
-                let v = Int(gray[(h - 1 - y) * w + x])
-                let right = x + 1 < w ? Int(gray[(h - 1 - y) * w + x + 1]) : v
-                let below = y + 1 < h ? Int(gray[(h - 2 - y) * w + x]) : v
+                let v = Int(now.cells[y * w + x])
+                let right = x + 1 < w ? Int(now.cells[y * w + x + 1]) : v
+                let below = y + 1 < h ? Int(now.cells[(y + 1) * w + x]) : v
                 row += abs(v - right) + abs(v - below)
                 sum[(y + 1) * (w + 1) + x + 1] = sum[y * (w + 1) + x + 1] + row
             }
         }
-        let sx = CGFloat(w) / b.width, sy = CGFloat(h) / b.height
         func clutter(_ r: CGRect) -> Double {
             let x0 = max(0, Int((r.minX - b.minX) * sx)), x1 = min(w, Int((r.maxX - b.minX) * sx) + 1)
             let y0 = max(0, Int((r.minY - b.minY) * sy)), y1 = min(h, Int((r.maxY - b.minY) * sy) + 1)
@@ -150,14 +178,31 @@ final class Operator {
             let total = sum[y1 * (w + 1) + x1] - sum[y0 * (w + 1) + x1] - sum[y1 * (w + 1) + x0] + sum[y0 * (w + 1) + x0]
             return Double(total) / Double((x1 - x0) * (y1 - y0))
         }
+        // 일하는 동안 바뀐 곳을 감싸는 네모. 화면이 통째로 바뀌었으면(창을 옮겨 간 경우) 어디가 결과물인지 알 수 없다.
+        var changed: CGRect?
+        if let was = began, was.display == display, was.h == h {
+            var x0 = w, x1 = -1, y0 = h, y1 = -1, n = 0
+            for y in 0..<h {
+                for x in 0..<w where abs(Int(was.cells[y * w + x]) - Int(now.cells[y * w + x])) > 28 {
+                    (x0, x1, y0, y1, n) = (min(x0, x), max(x1, x), min(y0, y), max(y1, y), n + 1)
+                }
+            }
+            if n >= 4 {
+                let r = CGRect(x: b.minX + CGFloat(x0) / sx, y: b.minY + CGFloat(y0) / sy, width: CGFloat(x1 - x0 + 1) / sx, height: CGFloat(y1 - y0 + 1) / sy)
+                if r.width * r.height < b.width * b.height * 0.5 { changed = r }
+            }
+        }
         let room = CGRect(x: b.minX + 8, y: b.minY + 34, width: b.width - 16, height: b.height - 42)
-        let pointer = CGEvent(source: nil)?.location
-        let anchor = near ?? pointer.flatMap { b.contains($0) ? $0 : nil } ?? CGPoint(x: b.midX, y: b.minY + b.height * 0.3)
+        let pointer = CGEvent(source: nil).flatMap { b.contains($0.location) ? $0.location : nil }
+        let win = windows().first { $0.id == myWindow }?.frame.intersection(b)
+        // 결과물이 있는 곳. 마우스는 기준으로 삼지 않는다. 마우스는 대개 작업물 위에 있다.
+        let anchor = near ?? changed.map { CGPoint(x: $0.midX, y: $0.midY) } ?? win.flatMap { $0.isEmpty ? nil : CGPoint(x: $0.midX, y: $0.midY) }
+            ?? CGPoint(x: b.midX, y: b.minY + b.height * 0.4)
         /// 네모(around)의 네 옆에 붙인 자리 가운데, 화면 안에 들어가고 그려진 것이 가장 적은 곳.
-        func beside(_ around: CGRect, gap: CGFloat) -> CGPoint? {
-            // 일한 자리 높이에 맞추되, 그 네모의 옆을 벗어나지 않게 한다.
-            let ay = min(max(anchor.y, around.minY + size.height / 2), max(around.maxY - size.height / 2, around.minY + size.height / 2))
-            let ax = min(max(anchor.x, around.minX), around.maxX)
+        func beside(_ around: CGRect, gap: CGFloat, toward: CGPoint) -> CGPoint? {
+            // 결과물 높이에 맞추되, 그 네모의 옆을 벗어나지 않게 한다.
+            let ay = min(max(toward.y, around.minY + size.height / 2), max(around.maxY - size.height / 2, around.minY + size.height / 2))
+            let ax = min(max(toward.x, around.minX), around.maxX)
             let y = min(max(ay - size.height / 2, room.minY), room.maxY - size.height)
             let x = min(max(ax - size.width / 2, room.minX), room.maxX - size.width)
             // 오른쪽, 왼쪽, 아래, 위 차례로 조금씩 덜 좋게 친다.
@@ -172,12 +217,37 @@ final class Operator {
             }
             return found
         }
-        if let win = windows().first(where: { $0.id == myWindow })?.frame.intersection(b), !win.isEmpty,
-           win.width * win.height < b.width * b.height * 0.7, let p = beside(win, gap: 6) { return p }
-        // 화면을 채운 창이거나 창 옆에 자리가 없다. 일한 자리 바로 옆에서 나오게 한다.
-        if let p = beside(CGRect(x: anchor.x - 14, y: anchor.y - 14, width: 28, height: 28), gap: 4) { return p }
-        return fallback
+        // 1. 창 모드: 창 바깥 옆.
+        if let win, !win.isEmpty, win.width * win.height < b.width * b.height * 0.7, let p = beside(win, gap: 6, toward: anchor) {
+            trace("답 자리: 창 옆")
+            return p
+        }
+        // 2. 결과물에서 가장 가까운 빈 곳. 결과물과 마우스 위는 피한다.
+        let keepOff = [changed?.insetBy(dx: -6, dy: -6), pointer.map { CGRect(x: $0.x - 16, y: $0.y - 16, width: 32, height: 32) },
+                       near.map { CGRect(x: $0.x - 12, y: $0.y - 12, width: 24, height: 24) }].compactMap { $0 } + busy
+        var best: CGPoint?, bestFar = CGFloat.infinity
+        for y in stride(from: room.minY, through: room.maxY - size.height, by: 16) {
+            for x in stride(from: room.minX, through: room.maxX - size.width, by: 16) {
+                let r = CGRect(origin: .init(x: x, y: y), size: size)
+                let far = hypot(r.midX - anchor.x, r.midY - anchor.y)
+                guard far < bestFar, !keepOff.contains(where: r.intersects), clutter(r) < Self.blank else { continue }
+                (best, bestFar) = (r.origin, far)
+            }
+        }
+        if let best {
+            trace("답 자리: 빈 곳")
+            return best
+        }
+        // 3. 빈 곳이 없다. 마우스 근처에 두되 결과물은 되도록 덮지 않는다.
+        trace("답 자리: 빈 곳이 없어 마우스 근처")
+        let at = pointer ?? anchor
+        let box = CGRect(x: at.x - 14, y: at.y - 14, width: 28, height: 28)
+        let away = changed.map { c in CGPoint(x: at.x + (at.x - c.midX), y: at.y + (at.y - c.midY)) } ?? at
+        return beside(changed.map { box.union($0) }.flatMap { $0.width < b.width * 0.6 && $0.height < b.height * 0.6 ? $0 : nil } ?? box, gap: 6, toward: away)
+            ?? beside(box, gap: 6, toward: at) ?? fallback
     }
+    /// 이웃 칸과의 밝기 차이가 평균 이만큼보다 작으면 빈 곳으로 친다.
+    private static let blank = 0.9
 
     /// 점검용: 지금 앞에 있는 창을 일하던 창으로 삼는다.
     func claimFront() { myWindow = frontWindow()?.id }

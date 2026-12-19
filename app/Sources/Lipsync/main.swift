@@ -251,6 +251,11 @@ if let path = value("--transcribe") {
         let near = n.count == 2 ? CGPoint(x: n[0], y: n[1]) : nil
         let size = CGSize(width: 380, height: 60)
         if CommandLine.arguments.contains("--front") { op.claimFront() }
+        // --change-after 초: 지금 화면을 기억하고 그만큼 기다린다. 그 사이 화면을 바꾸면 바뀐 곳이 결과물로 잡힌다.
+        if let wait = value("--change-after").flatMap(Double.init) {
+            await op.remember()
+            try? await Task.sleep(for: .seconds(wait))
+        }
         let begin = Date()
         let spot = await op.quietSpot(for: size, near: near, avoiding: [])
         print(String(format: "자리 %.0f,%.0f (%.2f초)", spot.x, spot.y, Date().timeIntervalSince(begin)))
