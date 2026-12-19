@@ -67,14 +67,6 @@ struct PanelView: View {
     let wave: Wave
     @FocusState private var focus: Bool
 
-    private var tint: Color {
-        switch model.mode {
-        case .off: .secondary
-        case .listening: .green
-        case .working: .orange
-        case .speaking: .blue
-        }
-    }
     private var status: String {
         switch model.mode {
         case .off: "듣기 꺼짐"
@@ -96,12 +88,10 @@ struct PanelView: View {
             }
             HStack(spacing: 10) {
                 Button(action: model.onToggle) {
-                    HStack(spacing: 8) {
-                        LipsView(wave: wave, mode: model.mode)
-                        Text(status).foregroundStyle(tint)
-                    }
-                    .contentShape(Rectangle())
-                }.buttonStyle(.plain).help("듣기 켜기/끄기 (\(Prefs.hotKeyLabel))")
+                    LipsView(wave: wave, mode: model.mode).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).help("\(status) · 누르면 듣기를 \(model.hearing ? "끕니다" : "켭니다") (\(Prefs.hotKeyLabel))")
+                .accessibilityLabel(status)
                 if model.hearing { WaveView(wave: wave) }
                 if model.typing {
                     TextField("시킬 일을 입력하세요", text: $model.draft)

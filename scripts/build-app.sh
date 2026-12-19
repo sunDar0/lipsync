@@ -13,8 +13,6 @@ cp "$root/app/.build/release/Lipsync" "$app/Contents/MacOS/Lipsync"
 cp "$root/app/Info.plist" "$app/Contents/Info.plist"
 # 아이콘은 app/icon/lips.png 에서 scripts/make-icon.swift 로 만든 것이다.
 cp "$root/app/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
-# 상태 바의 입술은 아이콘 그림에서 입술만 잘라 낸 것이다.
-cp "$root/app/icon/lips-bar.png" "$app/Contents/Resources/lips-bar.png"
 cp -R "$root/brain/src" "$root/brain/package.json" "$root/brain/package-lock.json" "$app/Contents/Resources/brain/"
 (cd "$app/Contents/Resources/brain" && npm ci --omit=dev --silent)
 

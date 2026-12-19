@@ -684,13 +684,15 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func refresh(speaking: Bool) {
         model.hearing = ears.listening
         model.mode = speaking ? .speaking : busy ? .working : ears.listening ? .listening : .off
-        let icon = switch model.mode {
-        case .off: "mic.slash"
-        case .listening: "mic.fill"
-        case .working: "cursorarrow.motionlines"
-        case .speaking: "speaker.wave.2.fill"
+        // 메뉴 막대도 같은 입술이다. 꺼지면 빗금, 일하거나 말하는 동안에는 벌린 입.
+        let image = switch model.mode {
+        case .off: LipsOutline.menuImage(open: 0, off: true)
+        case .listening: LipsOutline.menuImage(open: 0, off: false)
+        case .working: LipsOutline.menuImage(open: 0.55, off: false)
+        case .speaking: LipsOutline.menuImage(open: 0.9, off: false)
         }
-        statusItem?.button?.image = NSImage(systemSymbolName: icon, accessibilityDescription: "Lipsync")
+        image.accessibilityDescription = "Lipsync"
+        statusItem?.button?.image = image
     }
 
     private func show(_ text: String) {

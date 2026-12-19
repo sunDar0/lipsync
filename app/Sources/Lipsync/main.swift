@@ -116,10 +116,15 @@ if let path = value("--transcribe") {
     // 입술이 벌어지는 단계와 꺼진 모습을 한 장에 그린다.
     MainActor.assumeIsolated {
         let row = HStack(spacing: 28) {
-            ForEach([0, 0.25, 0.5, 0.75, 1] as [CGFloat], id: \.self) { Lips(open: $0).frame(width: 150, height: 106) }
-            Lips(open: 0, lit: false).frame(width: 150, height: 106)
-            Lips(open: 0).frame(width: 38, height: 27)
-            Lips(open: 0, lit: false).frame(width: 38, height: 27)
+            ForEach([0, 0.5, 1] as [CGFloat], id: \.self) { LineLips(open: $0).frame(width: 150, height: 106) }
+            LineLips(open: 0, orbit: 0.9).frame(width: 150, height: 106)
+            LineLips(open: 0, off: true).frame(width: 150, height: 106)
+            LineLips(open: 0).frame(width: 23, height: 16)
+            LineLips(open: 0.7).frame(width: 23, height: 16)
+            LineLips(open: 0, off: true).frame(width: 23, height: 16)
+            ForEach([(0.0, true), (0.0, false), (0.55, false), (0.9, false)], id: \.0) { o, off in
+                Image(nsImage: LipsOutline.menuImage(open: o, off: off)).renderingMode(.template).foregroundStyle(.white)
+            }
         }
         .padding(40).background(Color(red: 0.10, green: 0.09, blue: 0.14))
         let r = ImageRenderer(content: row)
