@@ -370,6 +370,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let r = switch name {
                 case "act": try await self.op.act(args)
                 case "menus": try await self.op.menus(args)
+                case "hide": await self.op.hide(args)
                 case "reflex": try await self.op.reflex(args)
                 case "watch": Operator.Report(text: try await self.watcher.add(args, began: self.askedAt))
                 case "speak": self.setSpeaks(args["on"] as? Bool ?? false)

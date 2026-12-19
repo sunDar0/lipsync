@@ -89,18 +89,78 @@ final class Operator {
         let app: String
         let title: String
         let frame: CGRect
+        /// 사용자가 보지 말라고 한 창. 제목도 알리지 않는다.
+        var hidden = false
     }
 
+    // MARK: - 가려 둔 창
+
+    private static let veilFile = URL(filePath: ProcessInfo.processInfo.environment["MOONWALK_GUIDES"] ?? Brain.guides.path).appending(path: "hidden.json")
+    /// 통째로 가린 프로그램. 묶음 이름 → 보여 줄 이름. 다시 켜도 남는다.
+    private var veiledApps: [String: String] = (try? JSONDecoder().decode([String: String].self, from: Data(contentsOf: Operator.veilFile))) ?? [:]
+    /// 하나만 가린 창. 창 번호 → 프로그램 이름. 그 창이 닫히면 끝난다.
+    private var veiledWindows: [Int: String] = [:]
+    private var veilSynced = false
+
+    private func syncVeil() async {
+        veilSynced = true
+        await eyes.hide(.init(bundles: Set(veiledApps.keys), windows: Set(veiledWindows.keys.map { CGWindowID($0) })))
+    }
+
+    private var veilText: String {
+        let alive = Set(windows().map(\.id))
+        veiledWindows = veiledWindows.filter { alive.contains($0.key) }
+        let all = veiledApps.values.sorted().map { "\($0) 전체" } + veiledWindows.values.sorted().map { "\($0) 의 창 하나" }
+        return all.isEmpty ? "지금 가려 둔 것은 없다." : "지금 가려 둔 것: " + all.joined(separator: ", ")
+    }
+
+    /// 사용자가 보지 말라고 한 창을 가리거나 다시 보인다. 가린 창은 그림에도 글자 목록에도 들어오지 않고, 누를 수도 없다.
+    func hide(_ args: [String: Any]) async -> Report {
+        let on = args["on"] as? Bool ?? true
+        let name = (args["app"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+        let title = (args["window"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+        let url = name.isEmpty ? front?.bundleURL : findApp(name)
+        let bundle = url.flatMap { Bundle(url: $0)?.bundleIdentifier }
+        let shown = NSWorkspace.shared.runningApplications.first { $0.bundleURL == url && url != nil }?.localizedName
+            ?? url.map { FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "") } ?? name
+        if !on, name.isEmpty {
+            veiledApps = [:]
+            veiledWindows = [:]
+        } else {
+            guard let bundle else { return Report(text: "'\(name)' 프로그램을 찾지 못했다. " + veilText, failed: true) }
+            let mine = windows(raw: true).filter { NSRunningApplication(processIdentifier: $0.pid)?.bundleIdentifier == bundle }
+            if !on {
+                veiledApps[bundle] = nil
+                for w in mine { veiledWindows[w.id] = nil }
+            } else if title.isEmpty {
+                veiledApps[bundle] = shown
+            } else {
+                let hit = mine.filter { $0.title.localizedCaseInsensitiveContains(title) }
+                guard !hit.isEmpty else {
+                    return Report(text: "\(shown) 에 제목에 '\(title)' 이(가) 든 창이 없다. 열린 창: " + mine.map { "'\($0.title)'" }.joined(separator: ", "), failed: true)
+                }
+                for w in hit { veiledWindows[w.id] = shown }
+            }
+        }
+        try? JSONEncoder().encode(veiledApps).write(to: Self.veilFile, options: .atomic)
+        await syncVeil()
+        return Report(text: veilText + (on ? " 가린 창은 그림과 글자 목록에 나오지 않고 누를 수도 없다." : ""))
+    }
+
+    private func veiled(at p: CGPoint) -> Bool { windows().first { $0.frame.contains(p) }?.hidden == true }
+
     /// 화면에 보이는 보통 창들. 앞에 있는 것부터.
-    private func windows() -> [Window] {
+    private func windows(raw: Bool = false) -> [Window] {
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         return list.compactMap { w in
             guard w[kCGWindowLayer as String] as? Int == 0, let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid != getpid(),
                   (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.05,
                   let b = w[kCGWindowBounds as String] as? NSDictionary, let f = CGRect(dictionaryRepresentation: b),
                   f.width > 40, f.height > 40 else { return nil }
-            return Window(id: w[kCGWindowNumber as String] as? Int ?? 0, pid: pid, app: w[kCGWindowOwnerName as String] as? String ?? "",
-                          title: w[kCGWindowName as String] as? String ?? "", frame: f)
+            let id = w[kCGWindowNumber as String] as? Int ?? 0
+            let hidden = veiledWindows[id] != nil || (!veiledApps.isEmpty && veiledApps[NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""] != nil)
+            return Window(id: id, pid: pid, app: w[kCGWindowOwnerName as String] as? String ?? "",
+                          title: hidden && !raw ? "(가려 둔 창)" : w[kCGWindowName as String] as? String ?? "", frame: f, hidden: hidden)
         }
     }
 
@@ -208,13 +268,17 @@ final class Operator {
     func observe(_ display: Display, whole: Bool = false) async throws -> (image: String?, text: String) {
         seenAt = Date()
         seenApp = front?.processIdentifier
+        if !veilSynced { await syncVeil() }
         let all = windows()
         let active = frontWindow()
         async let picture = eyes.shot(display)
-        if let app = front, active == nil || Display.holding(active!.frame) == display {
+        if let a = active, a.hidden, Display.holding(a.frame) == display {
+            // 가려 둔 창이 앞에 있다. 안에 든 것을 읽지 않는다.
+            scene = .init(app: a.app, window: a.title)
+        } else if let app = front, veiledApps[app.bundleIdentifier ?? ""] == nil, active == nil || Display.holding(active!.frame) == display {
             scene = await elements.read(pid: app.processIdentifier, app: app.localizedName ?? "", bundle: app.bundleIdentifier ?? "",
                                         screen: display.bounds, window: nil)
-        } else if let top = all.first(where: { Display.holding($0.frame) == display }) {
+        } else if let top = all.first(where: { Display.holding($0.frame) == display && !$0.hidden }) {
             let app = NSRunningApplication(processIdentifier: top.pid)
             scene = await elements.read(pid: top.pid, app: top.app, bundle: app?.bundleIdentifier ?? "", screen: display.bounds, window: top.frame)
         } else {
@@ -224,7 +288,7 @@ final class Operator {
         shot = s
         written = []
         canvas = false
-        if let w = active?.frame, Display.holding(w) == display, scene.items.filter({ w.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) && !$0.name.isEmpty }).count < 6 {
+        if active?.hidden != true, let w = active?.frame, Display.holding(w) == display, scene.items.filter({ w.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) && !$0.name.isEmpty }).count < 6 {
             canvas = true
             let k = display.pointsPerPixel, d = display.bounds, seen = w.intersection(d)
             written = await readText(display, CGRect(x: (seen.minX - d.minX) / k, y: (seen.minY - d.minY) / k, width: seen.width / k, height: seen.height / k))
@@ -322,6 +386,7 @@ final class Operator {
 
     func menus(_ args: [String: Any]) async throws -> Report {
         guard let app = front else { throw Failure("앞쪽 앱이 없습니다.") }
+        if frontWindow()?.hidden == true || veiledApps[app.bundleIdentifier ?? ""] != nil { throw Failure("앞 창은 사용자가 보지 말라고 가려 둔 창이다. 메뉴도 읽지 않는다.") }
         onStep("메뉴를 살펴보는 중")
         let words = (args["query"] as? String ?? "").lowercased().split(whereSeparator: { $0.isWhitespace || $0 == "," }).map(String.init)
         let items = await elements.menus(pid: app.processIdentifier)
@@ -591,6 +656,10 @@ final class Operator {
             Task {
                 // 누른 직후라 화면은 아직 누르기 전 모습에 가깝다. 바뀌기 전에 그림부터 찍어 둔다.
                 let crop = try? await eyes.shot(d, region: CGRect(x: max(0, spot.x - 160), y: max(0, spot.y - 100), width: 320, height: 200))
+                if veiled(at: p) {
+                    w.lines[slot] += " (가려 둔 창 안)"
+                    return
+                }
                 let under = await elements.hit(p)
                 var names = under?.secure == true ? ["(비밀번호 입력란)"] : (under?.names ?? []).filter { !$0.isEmpty }
                 if names.isEmpty {
@@ -684,6 +753,9 @@ final class Operator {
     // MARK: - 한 단계
 
     private func run(_ s: [String: Any]) async throws -> String {
+        if ["click", "point", "menu", "type", "key", "scroll", "drag"].contains(s["action"] as? String ?? ""), frontWindow()?.hidden == true {
+            throw Failure("앞 창은 사용자가 보지 말라고 가려 둔 창이다. 조작하지 않는다. 일할 창을 먼저 앞으로 가져온다.")
+        }
         onStep(summary(s))
         let declared = (s["risky"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         switch s["action"] as? String {
@@ -787,7 +859,7 @@ final class Operator {
     }
 
     private func place() async -> [String: String]? {
-        guard !dryRun, let app = front else { return nil }
+        guard !dryRun, let app = front, frontWindow()?.hidden != true, veiledApps[app.bundleIdentifier ?? ""] == nil else { return nil }
         let d = await elements.document(pid: app.processIdentifier)
         return ["app": app.localizedName ?? "", "window": d.window, "document": d.document]
     }
@@ -831,6 +903,7 @@ final class Operator {
             let moved = CGPoint(x: now.midX, y: now.midY)
             let visible = item.frame.intersection(now)
             let p = visible.width > 4 && visible.height > 4 ? CGPoint(x: visible.midX, y: visible.midY) : moved
+            if veiled(at: p) { throw Failure("[\(n)] 요소를 사용자가 가려 둔 창이 덮고 있다. 누르지 않는다.") }
             if strict, let under = await elements.hit(p), under.pid != item.pid, under.pid != getpid() {
                 throw Failure("[\(n)] 요소를 다른 창이 가리고 있습니다.")
             }
@@ -838,6 +911,7 @@ final class Operator {
         }
         guard let x = number(s["x"]), let y = number(s["y"]) else { throw Failure("target 이나 x, y 가 필요합니다.") }
         let p = try screenPoint(x, y)
+        if veiled(at: p) { throw Failure("그 자리는 사용자가 보지 말라고 가려 둔 창이다. 누르지 않는다.") }
         if strict, let shot {
             let now = try await eyes.shot(shot.display)
             let spot = CGPoint(x: x, y: y)
@@ -971,6 +1045,11 @@ final class Operator {
             // 창만 크게 본 그림에서는 메뉴 막대처럼 그림 밖에 있는 것도 있다. 번호로는 그대로 누를 수 있다.
             let outside = zoom.map { x < 0 || y < 0 || CGFloat(x) > $0.size.width || CGFloat(y) > $0.size.height } ?? false
             lines.append(line + (outside ? " (그림 밖)" : " (\(x),\(y))") + (e.focused ? " 입력 중" : ""))
+        }
+        for w in all where w.hidden && Display.holding(w.frame) == display {
+            let (x, y) = shown((w.frame.minX - d.minX) / scale, (w.frame.minY - d.minY) / scale)
+            let (x2, y2) = shown((w.frame.maxX - d.minX) / scale, (w.frame.maxY - d.minY) / scale)
+            lines.append("사용자가 보지 말라고 가려 둔 \(w.app) 창이 그림의 (\(x),\(y))~(\(x2),\(y2)) 자리에 있다. 그림에는 나오지 않고 그 뒤의 것이 보인다. 그 자리는 누를 수 없고, 이 창이 앞에 있는 동안에는 글쇠도 보낼 수 없다.")
         }
         if scene.items.isEmpty { lines.append("요소 목록 없음. 이미지 좌표를 쓴다.") }
         if canvas {

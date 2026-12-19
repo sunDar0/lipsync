@@ -1,6 +1,6 @@
 import { createInterface } from 'node:readline'
 
-export type AppTool = 'act' | 'look' | 'peek' | 'menus' | 'reflex' | 'watch' | 'unwatch' | 'speak' | 'watch_me'
+export type AppTool = 'act' | 'look' | 'peek' | 'menus' | 'reflex' | 'watch' | 'unwatch' | 'speak' | 'watch_me' | 'hide'
 
 export interface Screen { image?: string; text: string }
 

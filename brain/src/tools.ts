@@ -214,6 +214,16 @@ export const makeMacServer = () => createSdkMcpServer({
       },
     ),
     tool(
+      'hide',
+      '사용자가 보지 말라고 한 창이나 프로그램을 가리거나, 다시 봐도 된다고 한 것을 푼다. 가린 것은 그림과 글자 목록에 나오지 않고 누를 수도 없다. 프로그램을 통째로 가린 것은 사용자가 풀 때까지 남고, 창 하나만 가린 것은 그 창이 닫히면 끝난다. 결과로 지금 가려 둔 것의 목록이 온다.',
+      {
+        on: z.boolean().describe('가리면 true, 다시 보이면 false'),
+        app: z.string().default('').describe('프로그램 이름. 비우면 가릴 때는 지금 앞에 있는 프로그램, 풀 때는 가려 둔 것 전부'),
+        window: z.string().default('').describe('그 프로그램의 창 하나만 가릴 때: 그 창 제목의 일부. 비우면 프로그램 전체'),
+      },
+      (args) => forward('hide', args),
+    ),
+    tool(
       'speak',
       '답을 소리로도 읽을지 정한다. 사용자가 소리 내서 읽어 달라거나 읽지 말라고 했을 때 쓴다.',
       { on: z.boolean().describe('소리로 읽으면 true, 글로만 보이면 false') },

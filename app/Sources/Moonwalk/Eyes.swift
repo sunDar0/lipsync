@@ -40,11 +40,41 @@ final class Eyes {
         let display: Display
     }
 
+    /// 사용자가 보지 말라고 한 것. 찍을 때부터 빼서, 그 창은 그림에 들어오지 않는다.
+    struct Hidden: Equatable, Sendable {
+        var bundles: Set<String> = []
+        var windows: Set<CGWindowID> = []
+    }
+
     private var lenses: [CGDirectDisplayID: Lens] = [:]
     private var current: Lens?
+    private(set) var hidden = Hidden()
+
+    func hide(_ h: Hidden) async {
+        guard h != hidden else { return }
+        hidden = h
+        await stop()
+    }
 
     func shot(_ display: Display, region: CGRect? = nil) async throws -> Shot {
-        Shot(image: try await lens(display).picture(region: region), display: display)
+        let l = lens(display)
+        // 창 하나만 가릴 때는 뺄 창을 미리 정해 두므로, 그 뒤에 새로 뜬 창이 있으면 다시 정한다.
+        if !hidden.windows.isEmpty, l.running, !Self.onScreen(hidden).isSubset(of: l.excluded) { await l.stop() }
+        return Shot(image: try await l.picture(region: region), display: display)
+    }
+
+    /// 지금 화면에 있는 창 가운데 그림에서 빼야 하는 것.
+    private static func onScreen(_ h: Hidden) -> Set<CGWindowID> {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        var known: [pid_t: Bool] = [:]
+        return Set(list.compactMap { w in
+            guard let id = w[kCGWindowNumber as String] as? CGWindowID, let pid = w[kCGWindowOwnerPID as String] as? pid_t else { return nil }
+            if h.windows.contains(id) { return id }
+            if known[pid] == nil {
+                known[pid] = pid == getpid() || h.bundles.contains(NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? "")
+            }
+            return known[pid] == true ? id : nil
+        })
     }
 
     /// 이 모니터의 이 창이 바뀌는지 지켜본다.
@@ -68,7 +98,7 @@ final class Eyes {
 
     private func lens(_ d: Display) -> Lens {
         if let l = lenses[d.id], l.display == d { return l }
-        let l = Lens(d)
+        let l = Lens(d, hidden)
         lenses[d.id] = l
         return l
     }
@@ -83,7 +113,13 @@ final class Eyes {
 /// 모니터 하나를 계속 지켜보며 최신 장면을 들고 있는다. 화면이 바뀔 때만 새 장면이 온다.
 final class Lens: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     let display: Display
-    init(_ display: Display) { self.display = display }
+    let hidden: Eyes.Hidden
+    /// 창을 하나씩 골라 뺐을 때, 뺀 창들.
+    private(set) var excluded: Set<CGWindowID> = []
+    init(_ display: Display, _ hidden: Eyes.Hidden = .init()) {
+        self.display = display
+        self.hidden = hidden
+    }
 
     private let queue = DispatchQueue(label: "moonwalk.eyes")
     private let context = CIContext(options: [.cacheIntermediates: false])
@@ -100,8 +136,17 @@ final class Lens: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
         guard let target = content.displays.first(where: { $0.displayID == display.id }) else {
             throw Failure("모니터 \(display.number) 을(를) 찾지 못했습니다.")
         }
-        let me = content.applications.filter { $0.processID == getpid() }
-        let filter = SCContentFilter(display: target, excludingApplications: me, exceptingWindows: [])
+        let out = content.applications.filter { $0.processID == getpid() || hidden.bundles.contains($0.bundleIdentifier) }
+        let filter: SCContentFilter
+        if hidden.windows.isEmpty {
+            filter = SCContentFilter(display: target, excludingApplications: out, exceptingWindows: [])
+            excluded = []
+        } else {
+            let pids = Set(out.map(\.processID))
+            let gone = content.windows.filter { w in hidden.windows.contains(w.windowID) || w.owningApplication.map { pids.contains($0.processID) } == true }
+            filter = SCContentFilter(display: target, excludingWindows: gone)
+            excluded = Set(gone.map(\.windowID))
+        }
         let config = SCStreamConfiguration()
         let scale = CGFloat(filter.pointPixelScale)
         config.width = Int(CGFloat(target.width) * scale)
