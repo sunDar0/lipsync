@@ -47,6 +47,47 @@ final class Brain {
     static var claude: URL? {
         script?.deletingLastPathComponent().deletingLastPathComponent().appending(path: "node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude")
     }
+    /// 두뇌는 TypeScript 를 그대로 돌린다. 그게 되는 가장 낮은 Node.js 판.
+    nonisolated static let needs = [22, 18, 0]
+
+    /// 설치된 Node.js 가운데 쓸 수 있는 가장 새 것. 설치 방법마다 자리가 달라 흔한 자리를 모두 본다.
+    nonisolated static func node(home: URL = URL(filePath: NSHomeDirectory())) -> String? {
+        let fm = FileManager.default
+        var places = ["/opt/homebrew/bin/node", "/usr/local/bin/node", home.appending(path: ".volta/bin/node").path, home.appending(path: ".local/bin/node").path]
+        // 판 관리 도구는 판마다 폴더를 따로 둔다. (폴더, 그 안에서 node 까지의 길)
+        let managed = [(".nvm/versions/node", "bin/node"), (".local/share/mise/installs/node", "bin/node"), (".asdf/installs/nodejs", "bin/node"),
+                       (".local/share/fnm/node-versions", "installation/bin/node"), ("Library/Application Support/fnm/node-versions", "installation/bin/node"),
+                       (".fnm/node-versions", "installation/bin/node"), ("n/n/versions/node", "bin/node")]
+        for (dir, tail) in managed {
+            let base = home.appending(path: dir)
+            for name in (try? fm.contentsOfDirectory(atPath: base.path)) ?? [] { places.append(base.appending(path: name).appending(path: tail).path) }
+        }
+        var best: (path: String, version: [Int])?
+        var seen = Set<String>()
+        for place in places where fm.isExecutableFile(atPath: place) {
+            // 같은 설치를 가리키는 바로가기는 한 번만 물어본다.
+            guard seen.insert(URL(filePath: place).resolvingSymlinksInPath().path).inserted, let v = version(of: place) else { continue }
+            if !v.lexicographicallyPrecedes(needs), best.map({ $0.version.lexicographicallyPrecedes(v) }) ?? true { best = (place, v) }
+        }
+        return best?.path
+    }
+
+    /// `node --version` 이 답한 판. 2초 안에 답하지 않으면 없는 것으로 친다.
+    nonisolated private static func version(of path: String) -> [Int]? {
+        let p = Process(), out = Pipe()
+        p.executableURL = URL(filePath: path)
+        p.arguments = ["--version"]
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        let done = DispatchSemaphore(value: 0)
+        p.terminationHandler = { _ in done.signal() }
+        guard (try? p.run()) != nil else { return nil }
+        if done.wait(timeout: .now() + 2) == .timedOut { p.terminate(); return nil }
+        let text = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        let parts = text.trimmingCharacters(in: .whitespacesAndNewlines).drop { $0 == "v" }.split(separator: ".").compactMap { Int($0) }
+        return parts.count == 3 ? parts : nil
+    }
+
     /// 익힌 사용법이 쌓이는 곳.
     static let guides = home.appending(path: "guides")
     /// 시킨 말과 한 일이 30일 동안 남는 곳.
@@ -61,8 +102,8 @@ final class Brain {
     func start(token: String?) throws {
         stop()
         let fm = FileManager.default
-        guard let node = ["/opt/homebrew/bin/node", "/usr/local/bin/node"].first(where: fm.isExecutableFile) else {
-            throw Failure("Node.js 를 찾지 못했습니다.")
+        guard let node = Self.node() else {
+            throw Failure("Node.js \(Self.needs.map(String.init).joined(separator: ".")) 이상을 찾지 못했습니다. nodejs.org 나 Homebrew 로 설치해 주세요.")
         }
         let script = ProcessInfo.processInfo.environment["LIPSYNC_BRAIN"].map { URL(filePath: $0) }
             ?? Bundle.main.resourceURL?.appending(path: "brain/src/main.ts")
@@ -74,7 +115,7 @@ final class Brain {
         for dir in [home, work, home.appending(path: "claude")] { try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path) }
 
         var env = ProcessInfo.processInfo.environment
-        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+        env["PATH"] = "\(URL(filePath: node).deletingLastPathComponent().path):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
         env["CLAUDE_CODE_OAUTH_TOKEN"] = nil
         for k in env.keys where k == "CLAUDECODE" || k.hasPrefix("CLAUDE_CODE_") { env[k] = nil }
         if env["LIPSYNC_GUIDES"] == nil { env["LIPSYNC_GUIDES"] = Self.guides.path }

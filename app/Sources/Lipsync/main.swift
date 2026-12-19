@@ -94,7 +94,9 @@ if let path = value("--transcribe") {
         w.orderFrontRegardless()
         m.reload()
         m.connected = true
-        for (i, name) in ["general", "claude", "listening", "safety", "memory"].enumerated() {
+        m.diagnose()
+        try? await Task.sleep(for: .seconds(1.5))
+        for (i, name) in ["general", "claude", "listening", "safety", "memory", "doctor"].enumerated() {
             m.tab = i
             try? await Task.sleep(for: .seconds(0.8))
             w.snapshot(to: URL(filePath: dir).appending(path: "\(i + 1)-\(name).png"))
@@ -102,6 +104,9 @@ if let path = value("--transcribe") {
         exit(0)
     }
     app.run()
+} else if arguments.first == "--node" {
+    // 어느 Node.js 를 고르는지 본다. 뒤에 폴더를 주면 그 폴더를 홈으로 여기고 찾는다.
+    print(Brain.node(home: arguments.count > 1 ? URL(filePath: arguments[1]) : URL(filePath: NSHomeDirectory())) ?? "없음")
 } else if arguments.first == "--guard" {
     // 막는 규칙만 확인한다: --guard click|text|key <글> <묶음 ID>
     let (kind, text, bundle) = (arguments[safe: 1] ?? "", arguments[safe: 2] ?? "", arguments[safe: 3] ?? "")

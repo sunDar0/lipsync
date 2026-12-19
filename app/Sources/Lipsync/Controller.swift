@@ -160,6 +160,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self, let m else { return }
             m.choices = self.choices
             m.trouble = self.lastError
+            m.brainUp = self.brain.running
             m.panelShown = self.panel.isVisible
             m.speaks = self.speaks
             m.filtersSpeakers = self.filtersSpeakers

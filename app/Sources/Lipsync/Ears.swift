@@ -106,6 +106,20 @@ final class Ears {
         await close()
     }
 
+    /// 한국어 받아쓰기를 바로 쓸 수 있는지. 내려받지는 않고 상태만 본다.
+    static func speechReady() async -> (ok: Bool, detail: String) {
+        guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: "ko_KR")) else {
+            return (false, "이 맥은 한국어 음성 인식을 지원하지 않습니다.")
+        }
+        let transcriber = SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [], attributeOptions: [])
+        switch await AssetInventory.status(forModules: [transcriber]) {
+        case .installed: return (true, "준비됨")
+        case .downloading: return (false, "내려받는 중입니다.")
+        case .supported: return (false, "아직 받지 않았습니다. 듣기를 처음 켤 때 내려받습니다.")
+        default: return (false, "이 맥은 한국어 음성 인식을 지원하지 않습니다.")
+        }
+    }
+
     private func open() async throws -> Feeder {
         guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: "ko_KR")) else {
             throw Failure("이 맥은 한국어 음성 인식을 지원하지 않습니다.")

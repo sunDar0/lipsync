@@ -52,6 +52,12 @@ final class SettingsModel: ObservableObject {
     struct Veil: Identifiable { let key: String, name: String, whole: Bool; var id: String { key + (whole ? "a" : "w") } }
     struct Sent: Identifiable { let id: Int, when: String, kind: String, to: String, task: String }
     struct Skipped: Identifiable { let id: Int, text: String }
+    /// 점검 한 줄. ok 가 nil 이면 아직 알아보는 중이다.
+    struct Check: Identifiable {
+        enum Fix { case url(String), pane(String), tab(Int) }
+        let id: String, name: String, ok: Bool?, detail: String
+        var fix: (label: String, go: Fix)? = nil
+    }
 
     @Published var tab = 0
     /// 길어진 목록을 따로 펼쳐 보는 창. 탭 안에는 스크롤이 생기지 않게 몇 줄만 둔다.
@@ -79,6 +85,11 @@ final class SettingsModel: ObservableObject {
     @Published var trusted: [String] = []
     @Published var sent: [Sent] = []
     @Published var granted: [OnboardingModel.Permission: Bool] = [:]
+    // 점검
+    @Published var checks: [Check] = []
+    @Published var brainUp = false
+    /// 점검이 겹쳐 돌 때 마지막 것만 남긴다.
+    private var checking = 0
     // 일과 기억
     @Published var plans: [Plan] = []
     @Published var notes: [URL] = []
@@ -171,6 +182,43 @@ final class SettingsModel: ObservableObject {
             }
         }
         sent = rows
+        diagnose()
+    }
+
+    /// 이 맥이 립싱크를 돌릴 준비가 됐는지 하나씩 알아본다. 아무것도 바꾸지 않고 읽기만 한다.
+    func diagnose() {
+        checking += 1
+        let turn = checking
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        let parts = Brain.script.map { FileManager.default.fileExists(atPath: $0.path) } == true
+            && Brain.claude.map { FileManager.default.isExecutableFile(atPath: $0.path) } == true
+        var rows: [Check] = [
+            Check(id: "os", name: "macOS", ok: true, detail: "\(v.majorVersion).\(v.minorVersion)"),
+            Check(id: "parts", name: "앱 구성 요소", ok: parts, detail: parts ? "모두 있습니다" : "앱이 온전하지 않습니다. 다시 설치해 주세요."),
+            Check(id: "node", name: "Node.js", ok: nil, detail: "찾는 중…"),
+            Check(id: "login", name: "Claude 로그인", ok: connected, detail: connected ? "연결됨" : "로그인이 필요합니다", fix: connected ? nil : ("로그인하기", .tab(1))),
+            Check(id: "brain", name: "두뇌", ok: brainUp, detail: brainUp ? "돌고 있습니다" : (trouble.isEmpty ? "돌고 있지 않습니다" : trouble))
+        ]
+        for p in OnboardingModel.Permission.allCases {
+            let on = granted[p] == true
+            rows.append(Check(id: "p" + p.pane, name: p.rawValue, ok: on, detail: on ? "켜짐" : "꺼져 있습니다", fix: on ? nil : ("설정 열기", .pane(p.pane))))
+        }
+        rows.append(Check(id: "speech", name: "한국어 받아쓰기", ok: nil, detail: "확인하는 중…"))
+        rows.append(Check(id: "voice", name: "목소리 구분 모델", ok: voice.ready, detail: voice.ready ? "준비됨" : "아직 준비되지 않았습니다. 처음에는 인터넷에서 내려받습니다."))
+        checks = rows
+        func set(_ c: Check) {
+            guard turn == checking, let i = checks.firstIndex(where: { $0.id == c.id }) else { return }
+            checks[i] = c
+        }
+        Task {
+            // 설치된 Node.js 마다 판을 물어보느라 잠깐 걸린다. 화면을 멈추지 않게 따로 돌린다.
+            let node = await Task.detached { Brain.node() }.value
+            let need = Brain.needs.map(String.init).joined(separator: ".")
+            set(Check(id: "node", name: "Node.js", ok: node != nil, detail: node ?? "\(need) 이상이 없습니다. 설치한 뒤 앱을 다시 시작해 주세요.",
+                      fix: node == nil ? ("내려받기", .url("https://nodejs.org/ko/download")) : nil))
+            let speech = await Ears.speechReady()
+            set(Check(id: "speech", name: "한국어 받아쓰기", ok: speech.ok, detail: speech.detail))
+        }
     }
 
     func setAtLogin(_ on: Bool) {
@@ -230,8 +278,9 @@ struct SettingsView: View {
             listening.tabItem { Label("듣기와 말하기", systemImage: "waveform") }.tag(2)
             safety.tabItem { Label("안전과 사생활", systemImage: "lock.shield") }.tag(3)
             memory.tabItem { Label("일과 기억", systemImage: "calendar") }.tag(4)
+            doctor.tabItem { Label("점검", systemImage: "stethoscope") }.tag(5)
         }
-        .frame(width: 640, height: 700)
+        .frame(width: 720, height: 700)
         .scrollDisabled(true)
         .tint(accent)
         .sheet(isPresented: $model.loggingIn) { login }
@@ -467,6 +516,45 @@ struct SettingsView: View {
         .formStyle(.grouped)
     }
 
+    private var doctor: some View {
+        Form {
+            Section {
+                ForEach(model.checks) { c in
+                    LabeledContent {
+                        HStack(spacing: 8) {
+                            if let fix = c.fix {
+                                Button(fix.label) {
+                                    switch fix.go {
+                                    case .url(let u): if let url = URL(string: u) { NSWorkspace.shared.open(url) }
+                                    case .pane(let p): NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?\(p)")!)
+                                    case .tab(let t): model.tab = t
+                                    }
+                                }
+                            }
+                            switch c.ok {
+                            case true?: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                            case false?: Image(systemName: "xmark.circle.fill").foregroundStyle(.orange)
+                            case nil: ProgressView().controlSize(.small)
+                            }
+                        }
+                    } label: {
+                        Text(c.name)
+                        Text(c.detail).lineLimit(2).truncationMode(.middle)
+                    }
+                }
+            } header: {
+                Text("이 맥에서 쓸 준비")
+            } footer: {
+                HStack {
+                    hint(model.checks.contains { $0.ok == false } ? "주황색 항목을 해결하면 쓸 수 있습니다." : "모두 준비됐습니다.")
+                    Spacer()
+                    Button("다시 점검") { model.reload() }
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
     private var memory: some View {
         Form {
             Section("잡아 둔 일정") {
@@ -500,7 +588,7 @@ final class SettingsWindow: NSWindow {
     let model: SettingsModel
     init(model: SettingsModel) {
         self.model = model
-        super.init(contentRect: .init(x: 0, y: 0, width: 640, height: 700), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        super.init(contentRect: .init(x: 0, y: 0, width: 720, height: 700), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         title = "립싱크 설정"
         isReleasedWhenClosed = false
         contentView = NSHostingView(rootView: SettingsView(model: model))
