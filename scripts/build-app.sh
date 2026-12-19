@@ -14,6 +14,19 @@ cp "$root/app/Info.plist" "$app/Contents/Info.plist"
 # 아이콘은 app/icon/lips.png 에서 scripts/make-icon.swift 로 만든 것이다. lips-bar.png 는 떠 있는 캐릭터가 쓰는 입술 그림이다.
 cp "$root/app/icon/lips-bar.png" "$app/Contents/Resources/lips-bar.png"
 cp "$root/app/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
+# 이 앱과, 실행 파일에 함께 들어간 패키지들의 라이선스. 설정 > 일반에서 열어 볼 수 있다.
+# Node 모듈의 라이선스는 brain/node_modules 의 각 폴더에 그대로 들어 있다.
+licenses="$app/Contents/Resources/licenses"
+mkdir -p "$licenses"
+cp "$root/LICENSE" "$licenses/Lipsync.txt"
+for pkg in "$root/app/.build/checkouts"/*(/); do
+  for f in "$pkg"/(LICENSE|NOTICE)*(N.); do cp "$f" "$licenses/${pkg:t}-${f:t:r}.txt"; done
+  # 하위 폴더에 든 것까지 모은다. 폴더 이름을 파일 이름에 붙여 겹치지 않게 한다.
+  for f in "$pkg"/ThirdPartyLicenses/**/*(N.); do
+    rel="${f#$pkg/ThirdPartyLicenses/}"
+    cp "$f" "$licenses/${pkg:t}-ThirdParty-${${rel:r}//\//-}.txt"
+  done
+done
 cp -R "$root/brain/src" "$root/brain/package.json" "$root/brain/package-lock.json" "$app/Contents/Resources/brain/"
 (cd "$app/Contents/Resources/brain" && npm ci --omit=dev --silent)
 

@@ -387,6 +387,13 @@ struct SettingsView: View {
             Section {
                 Button("처음 설정 다시 보기…") { model.onOnboarding() }
             }
+            Section {
+                LabeledContent("버전", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "개발용 실행")
+                // 라이선스 모음은 설치한 앱에만 들어 있다.
+                if let licenses = Bundle.main.resourceURL?.appending(path: "licenses"), FileManager.default.fileExists(atPath: licenses.path) {
+                    LabeledContent("이 앱과 함께 쓰는 오픈 소스") { Button("라이선스 보기…") { NSWorkspace.shared.open(licenses) } }
+                }
+            }
         }
         .formStyle(.grouped)
     }
