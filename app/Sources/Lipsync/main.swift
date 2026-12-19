@@ -182,6 +182,9 @@ if let path = value("--transcribe") {
     // 떠 있는 창을 실제로 띄워 상태를 바꿔 가며 찍는다. 입술이 제자리에 있는지, 잘리지 않는지, 빈 곳이 눌리는지 본다.
     Task { @MainActor in
         let m = PanelModel(), wave = Wave()
+        // 단추는 그려질 때의 동작을 붙잡으므로 창을 만들기 전에 정해 둔다.
+        var pressed = 0
+        m.onToggle = { pressed += 1 }
         let panel = StatusPanel(model: m, wave: wave)
         panel.place()
         panel.orderFrontRegardless()
@@ -207,6 +210,27 @@ if let path = value("--transcribe") {
                 wave.push(on ? 0.5 : 0, voiced: on)
                 try? await Task.sleep(for: .seconds(0.03))
             }
+        }
+        // 윗입술, 아랫입술, 입술 바로 아래 빈 곳을 실제로 눌러 듣기 단추가 눌리는지 본다.
+        if CommandLine.arguments.contains("--press") {
+            let was = CGEvent(source: nil)?.location ?? .zero
+            for (name, dy) in [("윗입술", 22.0), ("아랫입술", 44.0), ("입술 아래 빈 곳", 70.0)] {
+                let p = CGPoint(x: f.midX, y: h - f.maxY + dy)
+                CGWarpMouseCursorPosition(p)
+                try? await Task.sleep(for: .seconds(0.4))
+                let before = pressed
+                let src = CGEventSource(stateID: .hidSystemState)
+                for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+                    let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: p, mouseButton: .left)
+                    if type != .mouseMoved { e?.setIntegerValueField(.mouseEventClickState, value: 1) }
+                    e?.post(tap: .cghidEventTap)
+                    try? await Task.sleep(for: .seconds(0.15))
+                }
+                try? await Task.sleep(for: .seconds(0.3))
+                print("\(name): \(pressed > before ? "눌림" : "안 눌림") (마우스 무시 \(panel.ignoresMouseEvents), 내용 \(Int(panel.solid.width))x\(Int(panel.solid.height)), 마우스 \(NSEvent.mouseLocation), 창 \(panel.frame))")
+            }
+            CGWarpMouseCursorPosition(was)
+            exit(0)
         }
         await shot("1-off")
         m.mode = .listening; m.hearing = true

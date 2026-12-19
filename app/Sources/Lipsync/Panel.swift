@@ -116,7 +116,7 @@ struct PanelView: View {
                     }
                     .onExitCommand { model.onTyping(false) }
                     .onAppear { focus = true }
-                    .pill()
+                    .pill().padding(.top, -12)
             } else if let line {
                 HStack(spacing: 8) {
                     Text(line).lineLimit(1).truncationMode(.head).frame(maxWidth: 320).fixedSize()
@@ -137,7 +137,7 @@ struct PanelView: View {
                         .buttonStyle(.plain).help("멈춰 둔 일을 이어서 합니다. \"계속해\"라고 말해도 됩니다.").accessibilityLabel("이어 하기")
                     }
                 }
-                .pill(button: model.mode == .working || model.mode == .speaking || keeping || paused)
+                .pill(button: model.mode == .working || model.mode == .speaking || keeping || paused).padding(.top, -12)
             }
             if model.question != nil || model.todos.count > 1 {
                 VStack(alignment: .leading, spacing: 6) {
@@ -211,7 +211,8 @@ struct Avatar: View {
         PhotoLipsView(wave: wave, mode: mode, width: width)
             .shadow(color: .black.opacity(0.4), radius: 4, y: 2)
             // 아래 알약이 입술에 바짝 붙도록, 벌어질 자리로 남긴 빈 곳만큼 당긴다.
-            .padding(.horizontal, 8).padding(.top, 4).padding(.bottom, -12)
+            // 입술 영역은 줄이지 않는다. 줄이면 아랫입술이 눌리지 않는다. 알약 쪽이 올라와 붙는다.
+            .padding(.horizontal, 8).padding(.top, 4)
             .contentShape(Rectangle())
     }
 }
