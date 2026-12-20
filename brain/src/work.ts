@@ -31,6 +31,9 @@ let passing = false
 let again = false
 let planTimer: NodeJS.Timeout | undefined
 /** 조작할 때마다 비서에게 보이는 계획. */
+export const lastSaid = () => said
+/** 이번 차례가 사용자의 말 없이 앱이 시킨 것인지. */
+export const isRepeat = () => repeating
 export const planText = () => planner.forOperator()
 /** 비서가 계획에 없는 할 것을 화면에서 보았다. 계획 담당에게 넘긴다. */
 export function sawMore(items: string[]) {
@@ -140,8 +143,8 @@ function facts(answer?: string): string {
   const note = notes.read(app)
   return [
     `지금: ${new Date().toLocaleString('sv-SE')}`,
-    keeping && `사용자가 처음 시킨 일(이 일의 목표다. 도중에 들어온 말은 이것을 바꾸라고 할 때만 바꾼다): ${keeping.what}`,
-    `${keeping ? '가장 최근에 들어온 말' : '사용자의 말'}: ${said || '(없음)'}`,
+    keeping && `사용자가 처음 시킨 일(이 일의 목표다. 도중에 들어온 말이 이 목표를 이루는 데 필요한 것인지, 목표를 바꾸는 것인지는 판단한다): ${keeping.asked || keeping.what}`,
+    `${keeping ? '가장 최근에 들어온 말' : said.includes(' / ') ? '사용자의 말(맨 앞이 처음 시킨 일이고, 뒤의 것은 그 일을 하는 도중에 덧붙인 말이다)' : '사용자의 말'}: ${said || '(없음)'}`,
     list && `할 일 목록:\n${list}`,
     keeping && `계속하는 일은 차례로 나누어 한다. 비서가 이번 차례를 마치면 앱이 ${keeping.wait ?? 3}초 뒤에 다음 차례를 저절로 시킨다. 차례를 마치는 것은 그만두는 것이 아니다.`,
     `앞에 있는 프로그램: ${app || '모름'}`,

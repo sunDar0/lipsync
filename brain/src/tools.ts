@@ -247,9 +247,9 @@ export const makeMacServer = () => createSdkMcpServer({
       '사용자가 멈추라고 할 때까지 되풀이할 일을 시작하거나, 한 차례를 마치며 진행 상황을 적는다. 답을 마치면 앱이 wait_sec 뒤에 다음 차례를 시킨다. "계속해", "멈출 때까지"라고 시킨 일에만 쓴다.',
       {
         id: z.number().int().optional().describe('[할 일 목록]에 있는 번호. 처음 시작할 때는 비운다'),
-        what: z.string().min(2).max(120).optional().describe('처음 시작할 때: 무엇을 계속하는지'),
+        what: z.string().min(2).max(120).optional().describe('처음 시작할 때, 그리고 사용자가 도중에 한 말이 목표 자체를 바꾸는 것이라고 판단했을 때만: 무엇을 계속하는지. 사용자가 말한 목표와 조건을 빠뜨리지 않는다. 목표가 그대로면 비운다'),
         progress: z.string().max(300).optional().describe('지금 단계와 수치, 이번 차례에 받은 것과 쓴 것과 나아간 것. 진전이 있는지 다음에 견줄 수 있게 숫자로 적는다'),
-        order: z.string().max(200).optional().describe('계속하는 동안 사용자가 새로 덧붙인 지시. 다음 차례에도 지킬 수 있게 무엇을 어떻게 바꾸는지 풀어서 적는다'),
+        order: z.string().max(200).optional().describe('계속하는 동안 사용자가 새로 덧붙인 지시. 목표는 그대로이고 그 목표를 이루는 데 필요한 지시일 때 쓴다. 다음 차례에도 지킬 수 있게 무엇을 어떻게 바꾸는지 풀어서 적는다'),
         stuck: z.string().max(300).optional().describe('이번 차례에 지거나, 실패하거나, 막혀서 넘지 못한 것이 있을 때만 적는다. 무엇을 하다가 얼마나 모자랐는지, 무엇이 얼마나 채워지면 다시 올지. 적으면 감독이 살펴본다'),
         wait_sec: z.number().min(1).max(600).optional().describe('다음 차례까지 쉴 시간. 바로 할 일이 남았으면 1. 저절로 진행되는 것만 남고 그동안 할 일이 하나도 없을 때만 길게'),
         for_min: z.number().min(0.2).max(1440).optional().describe('사용자가 "10분 동안"처럼 얼마 동안 하라고 했을 때만: 지금부터 몇 분 뒤에 끝낼지. 그때가 되면 앱이 마무리를 시킨다'),
@@ -262,13 +262,20 @@ export const makeMacServer = () => createSdkMcpServer({
           if (stuck) work.gotStuck(stuck)
           const patch = { state: 'keep' as const, ...(progress !== undefined && { note: progress }), wait: wait_sec ?? 3 }
           const now = todos.keeping()
-          if (order) Object.assign(patch, { orders: [...(now?.orders ?? []), order].slice(-8) })
+          if (order) Object.assign(patch, { orders: [...(now?.orders ?? []), order].slice(-20) })
           if (for_min) Object.assign(patch, { until: Date.now() + for_min * 60_000 })
-          if (id !== undefined) todos.set(id, patch)
-          else if (now) todos.set(now.id, { ...patch, ...(what && { what }) })
-          else if (what) todos.add(what, 'keep', { note: progress ?? '', wait: wait_sec ?? 3, ...(order && { orders: [order] }), ...(aim && { aim }), ...(for_min && { until: Date.now() + for_min * 60_000 }) })
+          if (id !== undefined && id !== now?.id) todos.set(id, patch)
+          // 목표를 바꿀지는 비서가 판단한다. 다만 목표는 사용자의 말로만 바뀌므로, 사용자의 말 없이 앱이 시킨 차례에는 바뀌지 않는다.
+          else if (now) {
+            const turned = !!what && what !== now.what && !work.isRepeat()
+            todos.set(now.id, { ...patch, ...(turned && { what, asked: `${now.asked ?? now.what} ⇒ (목표를 바꾼 말) ${work.lastSaid().split(' / ').pop()}`.slice(-900) }) })
+          }
+          else if (what) todos.add(what, 'keep', { note: progress ?? '', wait: wait_sec ?? 3, asked: work.lastSaid().slice(0, 600), ...(order && { orders: [order] }), ...(aim && { aim }), ...(for_min && { until: Date.now() + for_min * 60_000 }) })
           else throw new Error('처음 시작할 때는 what 이 있어야 한다.')
           work.record(`계속하는 일: ${what ?? ''} ${progress ?? ''} ${order ? `지시: ${order}` : ''} ${stuck ? `막힌 것: ${stuck}` : ''}`)
+          // 목표와 덧붙은 지시가 어떻게 남았는지 기록에 남긴다.
+          const kept = todos.keeping()
+          if (kept && (fresh || order || what)) console.error(`계속하는 일의 목표: ${todos.text([kept]).replace(/\n\s*잘한다는 기준[^]*$/, '')}`)
           if (fresh) work.keepStarted()
           if (aim) return `적었다. 감독이 정한 기준이다. 이 기준으로 진전을 재고 그대로 따른다.\n${aim}`
           return stuck ? '적었다. 막힌 것은 감독이 살펴본다. 답을 마치면 감독의 말이 온다.' : '적었다. 이번 차례를 마쳤으면 답을 마친다. 다음 차례는 앱이 시킨다.'

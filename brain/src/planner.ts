@@ -23,10 +23,11 @@ export interface Journal {
   word: string
   /** 계획할 것이 없는 일이다. */
   quiet: boolean
+  preparing: boolean
   /** 계획 담당이 다시 보고 싶다고 한 때까지의 초. */
   again: number
 }
-const empty = (): Journal => ({ done: [], now: [], later: [], word: '', quiet: false, again: 30 })
+const empty = (): Journal => ({ done: [], now: [], later: [], word: '', quiet: false, preparing: false, again: 30 })
 let journal = empty()
 let changed = false
 /** 일이 바뀌면 올라간다. 앞 일을 보던 계획이 늦게 도착해 새 일의 일지를 덮지 못하게 한다. */
@@ -68,8 +69,9 @@ export const whole = () => [
 ].filter(Boolean).join('\n')
 
 /** 비서에게 조작할 때마다 보이는 것. */
-export const forOperator = () => journal.now.length || journal.word ? [
+export const forOperator = () => journal.now.length || journal.word || journal.preparing ? [
   '[계획 담당이 정리한 것. 화면을 본 것은 당신이니, 화면과 어긋나면 화면을 믿고 seen 에 적는다]',
+  journal.preparing && '계획 담당이 아직 준비 중이다. 본 작업은 준비가 끝난 뒤에 시작한다. 지금은 아래에 적힌 것만 한다.',
   journal.now.length && `지금 할 것(맨 위부터):\n${list(journal.now)}`,
   journal.later.length && `다음에 할 것: ${journal.later.join(' / ')}`,
   journal.word && `계획 담당의 말: ${journal.word}`,
@@ -110,18 +112,19 @@ const makeDesk = (app: () => string, keep: () => boolean) => createSdkMcpServer(
         done: z.array(z.string().max(160)).max(12).default([]).describe('지난 것. 끝낸 일과 그 결과를 짧게. 오래된 것은 합쳐 줄인다'),
         now: z.array(z.string().max(120)).max(15).default([]).describe('지금 할 것. 맨 위가 가장 먼저 할 일. 무엇을 하는지만 적고 어디를 누르는지는 적지 않는다. 모르는 곳은 "알아보기: ..."로 적는다'),
         later: z.array(z.string().max(140)).max(12).default([]).describe('다음에 할 것. 지금은 할 수 없는 일과, 언제 다시 할 수 있는지'),
+        preparing: z.boolean().optional().describe('본 작업에 들어가기 전의 준비(조사와 배우기)가 아직 끝나지 않았으면 켠다. 켜져 있는 동안 비서는 본 작업을 시작하지 않는다. 준비가 끝나면 끈다'),
         word: z.string().max(240).optional().describe('비서에게 지금 전할 말이 있을 때만. 잘못 가고 있는 것, 조사 결과를 기다려야 하는 것'),
         again_sec: z.number().min(5).max(600).optional().describe('몇 초 뒤에 다시 볼지. 비서가 빠르게 여러 일을 지나는 중이면 짧게, 오래 걸리는 한 가지를 하는 중이면 길게'),
       },
-      async ({ quiet, done, now, later, word, again_sec }) => {
+      async ({ quiet, preparing, done, now, later, word, again_sec }) => {
         if (passEpoch !== epoch) return { content: [{ type: 'text' as const, text: '그 사이 일이 바뀌었다. 적지 않았다.' }] }
         // 계속하는 일은 도중에 들어온 짧은 말 때문에 계획을 그만두지 않는다. 그만두면 처음 목표가 계획 없이 돈다.
         if (quiet === true && keep()) {
           return { content: [{ type: 'text' as const, text: '계속하는 일이라 계획을 그만둘 수 없다. 도중에 들어온 말은 계획에 반영하고, 사용자가 처음 시킨 목표를 위한 계획을 이어서 plan 으로 적는다.' }], isError: true }
         }
-        journal = { done, now, later, word: word ?? '', quiet: quiet === true, again: again_sec ?? 30 }
+        journal = { done, now, later, word: word ?? '', quiet: quiet === true, preparing: preparing === true && quiet !== true, again: again_sec ?? 30 }
         changed = true
-        console.error(`계획 담당: ${journal.quiet ? '계획할 것 없음' : `지금 ${now.length}가지, 다음 ${later.length}가지, ${journal.again}초 뒤 다시${word ? `, 말: ${word}` : ''}\n${list(now)}`}`)
+        console.error(`계획 담당: ${journal.quiet ? '계획할 것 없음' : `${journal.preparing ? '준비 중, ' : ''}지금 ${now.length}가지, 다음 ${later.length}가지, ${journal.again}초 뒤 다시${word ? `, 말: ${word}` : ''}\n${list(now)}`}`)
         if (keep() && !journal.quiet) save(app())
         if (now.length) send({ t: 'step', text: `계획: ${now[0]}` })
         return { content: [{ type: 'text' as const, text: '적었다.' }] }

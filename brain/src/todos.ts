@@ -12,6 +12,8 @@ export interface Todo {
   watch?: number
   /** keep 상태일 때 다음 차례까지 쉴 시간(초). */
   wait?: number
+  /** keep 의 목표를 정한 사용자의 말. 글자 그대로 둔다. 목표를 바꾼 말이 있으면 뒤에 잇는다. */
+  asked?: string
   /** 계속하는 동안 사용자가 덧붙인 지시. 대화가 새로 시작돼도 남는다. */
   orders?: string[]
   /** keep 상태일 때 감독이 정한, 이 일을 잘한다는 기준. */
@@ -46,7 +48,7 @@ export function add(what: string, state: State, extra: Partial<Todo> = {}): Todo
   return t
 }
 
-export function set(id: number, patch: Partial<Pick<Todo, 'what' | 'state' | 'note' | 'watch' | 'wait' | 'orders' | 'until'>>): Todo {
+export function set(id: number, patch: Partial<Pick<Todo, 'what' | 'asked' | 'state' | 'note' | 'watch' | 'wait' | 'orders' | 'until'>>): Todo {
   const t = items.find((i) => i.id === id)
   if (!t) throw new Error(`할 일 ${id} 이(가) 없다.`)
   Object.assign(t, patch, { at: Date.now() })
@@ -82,5 +84,5 @@ export function forgetFinished() {
 }
 
 export function text(list = items): string {
-  return list.map((t) => `[${t.id}] ${NAMES[t.state]}: ${t.what}${t.until ? ` (마감 ${new Date(t.until).toLocaleTimeString('sv-SE').slice(0, 5)})` : ''}${t.note ? ` (${t.note})` : ''}${t.orders?.length ? `\n    사용자가 덧붙인 지시: ${t.orders.join(' / ')}` : ''}${t.aim ? `\n    잘한다는 기준(감독이 정함): ${t.aim}` : ''}`).join('\n')
+  return list.map((t) => `[${t.id}] ${NAMES[t.state]}: ${t.what}${t.until ? ` (마감 ${new Date(t.until).toLocaleTimeString('sv-SE').slice(0, 5)})` : ''}${t.note ? ` (${t.note})` : ''}${t.asked ? `\n    목표를 정한 사용자의 말: ${t.asked}` : ''}${t.orders?.length ? `\n    목표를 이루는 데 필요하다고 본, 도중에 덧붙인 지시: ${t.orders.join(' / ')}` : ''}${t.aim ? `\n    잘한다는 기준(감독이 정함): ${t.aim}` : ''}`).join('\n')
 }
