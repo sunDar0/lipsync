@@ -13,7 +13,7 @@ export interface Follow { before: string; after: number }
 export type FromApp =
   | { t: 'user'; text: string; screen: Screen; fromApp?: boolean; follow?: Follow; halted?: boolean; uid?: number }
   | { t: 'judge'; text: string; what: string }
-  | { t: 'result'; id: number; text: string; image?: string; error?: boolean; place?: Place }
+  | { t: 'result'; id: number; text: string; image?: string; film?: string; error?: boolean; place?: Place }
   | { t: 'forget' }
   | { t: 'watched'; id: number; ok: boolean }
   | { t: 'note'; said: string; place?: Place }

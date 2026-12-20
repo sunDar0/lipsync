@@ -107,6 +107,7 @@ async function forward(name: AppTool, raw: unknown) {
   const content: ({ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string })[] =
     [{ type: 'text', text: [r.text, name === 'act' && work.planText(), name === 'act' && todos.deadline(), r.place && notes.forPlace(r.place)].filter(Boolean).join('\n\n') }]
   if (r.image) content.push({ type: 'image', data: r.image, mimeType: 'image/jpeg' })
+  if (r.film) content.push({ type: 'image', data: r.film, mimeType: 'image/jpeg' })
   return { content, isError: r.error === true }
 }
 
@@ -152,19 +153,26 @@ export const makeMacServer = () => createSdkMcpServer({
     ),
     tool(
       'reflex',
-      '보고 누르기에는 너무 빠른 일에 쓴다. 화면의 좁은 자리를 앱이 초당 수십 번 지켜보다가, 정해 둔 변화가 보이는 순간 바로 키나 클릭을 보낸다. 당신이 한 번 보고 한 번 누르는 데는 몇 초가 걸리므로, 1초 안에 반응해야 하는 일(움직이는 것을 피하거나 맞추기, 때를 맞춰 누르기)은 act 로 하지 말고 이것으로 한다. 끝나면 무슨 일이 있었는지와 새 화면이 돌아온다. 그것을 보고 자리, 크기, 늦춤을 고쳐 다시 부른다. 처음에는 짧게(10~20초) 돌려 값이 맞는지 본다.',
+      '보고 누르기에는 너무 빠른 일에 쓴다. 당신이 한 번 보고 한 번 누르는 데는 몇 초가 걸린다. 1초 안에 반응해야 하는 일(움직이는 것을 피하거나 맞추기, 때를 맞춰 누르기)은 규칙을 정해 앱에 맡긴다. 앱이 정해 둔 자리를 초당 수십 번 지켜보다가 변화가 보이는 순간 키나 클릭을 보낸다. seconds 가 지나면 무슨 일이 있었는지가 돌아온다: 규칙마다 움직인 때, 지금 화면, 그리고 그동안의 화면을 시간 차례로 모은 기록 그림. 기록 그림에서 규칙이 무엇을 보고 움직였는지, 놓친 것은 무엇인지, 누른 뒤 어떻게 됐는지를 읽고 규칙을 고친다. keep 을 켜면 결과가 돌아온 뒤에도 규칙이 계속 돌아서, 하던 것을 세우지 않고 고쳐 나갈 수 있다. 다시 부르면 돌아가는 채로 규칙만 바뀐다. rules 없이 부르면 규칙은 그대로 두고 다음 seconds 동안의 기록을 받는다.',
       {
         rules: z.array(z.object({
-          region: z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() }).describe('지켜볼 자리. 마지막으로 받은 화면 그림의 픽셀 기준. 바탕만 보이는 좁은 자리로 잡는다'),
+          region: z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() }).describe('지켜볼 자리. 마지막으로 받은 화면 그림의 픽셀 기준. 기록 그림의 좌표가 아니다'),
           drift: z.object({ x: z.number().default(0), y: z.number().default(0), width: z.number().default(0), height: z.number().default(0) }).optional().describe('1초마다 region 을 얼마나 옮기고 키울지. 시간이 갈수록 빨라지는 일에 쓴다'),
-          when: z.enum(['object', 'change']).default('object').describe('object: 바탕과 뚜렷이 다른 것이 그 자리에 들어오면. change: 그 자리가 시작할 때의 모습과 달라지면'),
-          percent: z.number().min(0.5).max(90).default(4).describe('그 자리의 몇 %가 달라야 하는지'),
-          key: z.string().optional().describe('누를 키. 예: space, up, cmd+z'),
+          when: z.enum(['object', 'change', 'color']).default('object').describe('object: 바탕과 밝기가 뚜렷이 다른 것이 그 자리에 들어오면. 바탕이 한 가지 색일 때 맞다. change: 그 자리가 시작할 때의 모습과 달라지면. within_ms 를 주면 그만큼 전의 모습과 견주어, 천천히 변하는 것은 지나치고 갑자기 변한 것만 잡는다. color: like 로 가리킨 색이 그 자리에 들어오면. 여러 가지가 지나가는데 그 가운데 한 가지에만 반응해야 할 때, 바탕이 복잡할 때 쓴다'),
+          like: z.object({ x: z.number(), y: z.number() }).optional().describe('when 이 color 일 때: 찾을 색이 보이는 점. 방금 받은 화면 그림에 그것이 보일 때, 그 몸통 한가운데를 고른다. 앱이 그 점의 색을 읽어 결과에 [찾는 색 #RRGGBB]로 적어 준다. 화면은 계속 지나가므로 다음에 부를 때 같은 점을 주면 다른 색이 읽힌다. 그때는 color 를 쓴다'),
+          color: z.string().regex(/^#?[0-9a-fA-F]{6}$/).optional().describe('when 이 color 일 때: 찾을 색을 #RRGGBB 로 바로 준다. 앞서 결과에 적힌 색을 그대로 이어 쓸 때, 색을 알고 있을 때 쓴다. like 보다 먼저 쓰인다'),
+          tolerance: z.number().min(10).max(300).default(90).describe('color 일 때 색이 얼마나 달라도 같은 것으로 볼지. 비슷한 색의 다른 것까지 잡히면 줄이고, 놓치면 늘린다'),
+          within_ms: z.number().min(0).max(5000).optional().describe('change 일 때: 이만큼 전의 모습과 견준다. 저절로 조금씩 변하는 표시가 갑자기 크게 변한 때(무엇에 맞았을 때, 무엇을 얻었을 때)를 잡는 데 쓴다. 200~500이 보통이다'),
+          percent: z.number().min(0.5).max(90).default(4).describe('그 자리의 몇 %가 그래야 하는지'),
+          key: z.string().optional().describe('누를 키. 예: space, up, cmd+z. key 도 click 도 없으면 누르지 않고 지켜보기만 하는 규칙이다. 달라진 때와 그 직전의 화면 두 장이 기록에 남는다. 결과를 알려 주는 표시(남은 양을 나타내는 막대, 점수, 경고)에 걸어 두면 무엇이 잘못됐는지 세우지 않고 알 수 있다. 누르는 규칙을 처음 걸 때 함께 건다. 이것이 없으면 규칙이 맞았는지 틀렸는지를 알 길이 없다'),
           click: z.object({ x: z.number(), y: z.number() }).optional().describe('누를 자리. key 대신'),
+          hold_ms: z.number().min(0).max(5000).default(0).describe('키를 누르고 있을 시간. 0이면 눌렀다 바로 뗀다. 누르고 있는 동안 조건이 다시 맞으면 그만큼 더 누르고 있는다'),
           delay_ms: z.number().min(0).max(2000).default(0).describe('보인 뒤 얼마 있다가 누를지'),
-          cooldown_ms: z.number().min(30).max(5000).default(250).describe('한 번 누른 뒤 이 규칙이 다시 누를 수 있을 때까지'),
-        })).min(1).max(4),
-        seconds: z.number().min(1).max(300).default(30).describe('얼마 동안 할지'),
+          cooldown_ms: z.number().min(30).max(5000).default(250).describe('한 번 움직인 뒤 이 규칙이 다시 움직일 수 있을 때까지'),
+        })).max(6).optional(),
+        seconds: z.number().min(1).max(300).default(30).describe('얼마 뒤에 결과를 받을지. 기록 그림은 길이와 상관없이 열두 칸까지라, 길게 잡을수록 성기게 보인다. 규칙을 고치는 동안에는 10~20초로 잡고, 규칙이 맞는 것을 본 뒤에 늘린다'),
+        keep: z.boolean().optional().describe('결과가 돌아온 뒤에도 규칙을 계속 돌린다. 사용자가 말하거나 직접 손을 대거나, 앞쪽 앱이 바뀌거나, 당신이 45초 동안 다시 부르지 않으면 멈춘다'),
+        stop: z.boolean().optional().describe('돌려 둔 규칙을 멈춘다. 다른 인자는 필요 없다'),
         start_key: z.string().optional().describe('지켜보기 시작하면서 한 번 누를 키. 시작 키가 따로 있을 때'),
         stop_still: z.object({
           region: z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() }),

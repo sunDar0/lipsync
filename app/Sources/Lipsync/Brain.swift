@@ -202,9 +202,10 @@ final class Brain {
     func unschedule(_ id: Int) { send(["t": "unschedule", "id": id]) }
     func untrust(_ host: String) { send(["t": "untrust", "host": host]) }
     func interrupt() { send(["t": "interrupt"]) }
-    func result(id: Int, text: String, image: String?, error: Bool, place: [String: String]? = nil) {
+    func result(id: Int, text: String, image: String?, error: Bool, place: [String: String]? = nil, film: String? = nil) {
         var m: [String: Any] = ["t": "result", "id": id, "text": text, "error": error]
         m["image"] = image
+        m["film"] = film
         m["place"] = place
         send(m)
     }

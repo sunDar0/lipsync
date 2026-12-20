@@ -544,6 +544,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard !stopping else { return }
             model.reply = text
             probe?.log("답: \(text)")
+            // 계속하는 일이 아니면 답을 마친 뒤까지 키를 누르고 있지 않는다.
+            if !keeping { Task { await op.stopReflex("답을 마침") } }
             if speaks, probe == nil { speaker.say(text) }
         case .todos(let items):
             model.todos = items
@@ -646,7 +648,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 default: try await self.op.look(args)
                 }
                 self.probe?.log(String(r.text.prefix(400)))
-                self.brain.result(id: id, text: r.text, image: r.image, error: r.failed, place: r.place)
+                self.brain.result(id: id, text: r.text, image: r.image, error: r.failed, place: r.place, film: r.film)
             } catch is CancellationError {
                 self.brain.result(id: id, text: "사용자가 멈췄다.", image: nil, error: true)
             } catch {
@@ -732,6 +734,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         reply(false)
         tasks.values.forEach { $0.cancel() }
         proceeding?.cancel()
+        Task { await op.stopReflex("사용자가 멈춤") }
         stoppedByUser = true
         if busy { stopping = true }
         // 일하는 중이 아니어도 알린다. 두뇌가 멈춘 것을 알아야 남은 일을 이어서 시키지 않는다.

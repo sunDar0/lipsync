@@ -48,6 +48,8 @@ final class Operator {
     struct Report {
         var text: String
         var image: String?
+        /// 그동안의 일을 시간 차례로 모은 그림. 있으면 image 뒤에 함께 보낸다.
+        var film: String?
         var failed = false
         /// 조작이 끝났을 때 앞에 있던 앱, 창, 문서. 작업 기록에 남긴다.
         var place: [String: String]?
@@ -564,8 +566,63 @@ final class Operator {
         return Report(text: text)
     }
 
+    /// 지금 돌아가고 있는 빠른 규칙. 비서가 결과를 받고 다음 것을 정하는 사이에도 계속 돈다.
+    private var running: Reflex?
+    private var reflexWatch: Task<Void, Never>?
+    private var reflexFacts: (app: pid_t?, voice: Int, started: Date)?
+
+    /// 돌려 둔 빠른 규칙을 멈춘다.
+    func stopReflex(_ why: String) async {
+        reflexWatch?.cancel()
+        reflexWatch = nil
+        guard let r = running else { return }
+        running = nil
+        await r.stop(why)
+    }
+
+    /// 멈춰야 할 일이 생겼으면 그 까닭.
+    private func reflexShouldStop() -> String? {
+        guard let f = reflexFacts else { return nil }
+        if voiceCount != f.voice { return "사용자가 새로 말함" }
+        if hands.lastUserPress > f.started { return "사용자가 직접 마우스나 키보드를 씀" }
+        if let app = f.app, let now = front, now.processIdentifier != app { return "앞쪽 앱이 바뀜" }
+        return nil
+    }
+
+    /// 모델에 보낸 그림에서 그 점의 색(파랑, 초록, 빨강). 둘레 몇 점을 고르게 본다.
+    private func colorSeen(_ x: CGFloat, _ y: CGFloat) -> (UInt8, UInt8, UInt8)? {
+        guard let image = near ?? shot?.image, image.width > 0, image.height > 0 else { return nil }
+        let side = 5
+        let cx = min(max(Int(x) - side / 2, 0), image.width - side), cy = min(max(Int(y) - side / 2, 0), image.height - side)
+        guard cx >= 0, cy >= 0, let part = image.cropping(to: CGRect(x: cx, y: cy, width: side, height: side)),
+              let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
+        ctx.draw(part, in: CGRect(x: 0, y: 0, width: side, height: side))
+        guard let data = ctx.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        var sum = (0, 0, 0)
+        for i in 0..<(side * side) { sum.0 += Int(data[i * 4]); sum.1 += Int(data[i * 4 + 1]); sum.2 += Int(data[i * 4 + 2]) }
+        let n = side * side
+        return (UInt8(sum.0 / n), UInt8(sum.1 / n), UInt8(sum.2 / n))
+    }
+
     /// 보고 누르기에는 너무 빠른 일: 모델이 정한 곳을 빠르게 지켜보다가 정한 변화가 보이면 바로 누른다.
     func reflex(_ raw: [String: Any]) async throws -> Report {
+        if raw["stop"] as? Bool == true {
+            let was = running
+            await stopReflex("비서가 멈춤")
+            let o = try await observe(shot?.display ?? frontDisplay())
+            return Report(text: (was.map { $0.summary() } ?? "돌아가던 규칙이 없다.") + "\n\n" + o.text, image: o.image, film: was?.film().flatMap(Eyes.jpeg))
+        }
+        // 색은 모델이 본 그림에서 읽는다. 좌표를 바꾸기 전에 읽어 둔다.
+        let rawRules = raw["rules"] as? [[String: Any]] ?? []
+        let colors: [(UInt8, UInt8, UInt8)?] = rawRules.map { r in
+            // 앞서 읽은 색을 그대로 주면 그것을 쓴다. 화면은 그사이 지나갔으므로 같은 점을 다시 읽으면 다른 색이 나온다.
+            if let hex = r["color"] as? String, let v = UInt32(hex.trimmingCharacters(in: CharacterSet(charactersIn: "# ")), radix: 16), hex.count >= 6 {
+                return (UInt8(v & 0xFF), UInt8((v >> 8) & 0xFF), UInt8((v >> 16) & 0xFF))
+            }
+            guard let c = r["like"] as? [String: Any], let x = number(c["x"]), let y = number(c["y"]) else { return nil }
+            return colorSeen(x, y)
+        }
         let args = plain(raw) as? [String: Any] ?? raw
         let display = shot?.display ?? frontDisplay()
         let k = display.pointsPerPixel
@@ -575,58 +632,117 @@ final class Operator {
             return CGRect(x: x * k, y: y * k, width: w * k, height: h * k)
         }
         var rules: [Reflex.Rule] = []
-        for raw in args["rules"] as? [[String: Any]] ?? [] {
+        for (n, raw) in (args["rules"] as? [[String: Any]] ?? []).enumerated() {
             guard let area = rect(raw["region"]) else { throw Failure("규칙마다 region 이 있어야 한다.") }
             var rule = Reflex.Rule(area: area)
             if let d = raw["drift"] as? [String: Any] {
                 rule.drift = CGRect(x: (number(d["x"]) ?? 0) * k, y: (number(d["y"]) ?? 0) * k,
                                     width: (number(d["width"]) ?? 0) * k, height: (number(d["height"]) ?? 0) * k)
             }
-            rule.object = (raw["when"] as? String ?? "object") != "change"
+            switch raw["when"] as? String ?? "object" {
+            case "change": rule.mode = .change
+            case "color":
+                guard let c = colors[safe: n] ?? nil else { throw Failure("when 이 color 인 규칙은 like 에 그 색이 보이는 점을 주거나, 앞서 결과에 적힌 색을 color 에 줘야 한다.") }
+                rule.mode = .color
+                rule.color = c
+            default: rule.mode = .object
+            }
+            rule.tolerance = Int(min(max(number(raw["tolerance"]) ?? 90, 10), 300))
             rule.percent = min(max(Double(number(raw["percent"]) ?? 4), 0.5), 90)
             rule.delay = Double(number(raw["delay_ms"]) ?? 0) / 1000
             rule.cooldown = max(Double(number(raw["cooldown_ms"]) ?? 250), 30) / 1000
+            rule.hold = min(max(Double(number(raw["hold_ms"]) ?? 0), 0), 5000) / 1000
+            rule.window = min(max(Double(number(raw["within_ms"]) ?? 0), 0), 5000) / 1000
             if let keys = raw["key"] as? String, !keys.isEmpty {
                 (rule.key, rule.flags) = try Hands.keyCode(Hands.parse(keys))
             } else if let c = raw["click"] as? [String: Any], let x = number(c["x"]), let y = number(c["y"]) {
                 rule.click = try screenPoint(x, y)
-            } else { throw Failure("규칙마다 key 나 click 이 있어야 한다.") }
+            }
             rules.append(rule)
         }
-        guard !rules.isEmpty else { throw Failure("규칙이 없다.") }
         let seconds = min(max(Double(number(args["seconds"]) ?? 30), 1), 300)
+        let keep = raw["keep"] as? Bool ?? false
         var still: (area: CGRect, after: TimeInterval)?
         if let s = args["stop_still"] as? [String: Any], let area = rect(s["region"]) {
             still = (area, max(Double(number(s["ms"]) ?? 1500), 300) / 1000)
         }
-        try await ready()
-        let app = front?.processIdentifier
-        let voice = voiceCount
-        let mine = frontWindow()?.id
-        let reflex = Reflex(display: display, rules: rules, still: still, limit: seconds)
-        try await reflex.start()
+        // 돌아가던 것이 그사이 스스로 멈췄으면 그 사실부터 알린다.
+        var before = ""
+        if let r = running, let why = r.ended {
+            before = "앞서 돌려 둔 규칙은 이미 멈춰 있었다. 까닭: \(why)\n"
+            await stopReflex(why)
+        }
+        if rules.isEmpty {
+            guard let r = running else { throw Failure(before + "규칙이 없다. 돌아가고 있는 규칙도 없으니 rules 를 준다.") }
+            r.again()
+        } else {
+            try await ready()
+            let bounds = CGRect(origin: .zero, size: display.bounds.size)
+            // 기록에 남길 범위: 앞 창. 규칙의 자리는 모두 그 안에 들어야 한다.
+            var view = CGRect.null
+            if let z = zoom { view = CGRect(x: z.origin.x * k, y: z.origin.y * k, width: z.size.width / z.scale * k, height: z.size.height / z.scale * k) }
+            else if let w = frontWindow()?.frame, Display.holding(w) == display { view = w.offsetBy(dx: -display.bounds.minX, dy: -display.bounds.minY) }
+            if view.isNull { view = bounds }
+            for r in rules { view = view.union(r.area) }
+            if let s = still { view = view.union(s.area) }
+            view = view.intersection(bounds).integral
+            if let r = running, r.display == display, r.view == view {
+                r.set(rules, still: still)
+            } else {
+                await stopReflex("새 규칙으로 바꿈")
+                let r = Reflex(display: display, view: view, idle: 45)
+                r.set(rules, still: still)
+                try await r.start()
+                running = r
+            }
+        }
+        guard let reflex = running else { throw Failure("규칙을 돌리지 못했다.") }
         let started = Date()
+        reflexFacts = (front?.processIdentifier, voiceCount, started)
+        let mine = frontWindow()?.id
+        let voice = voiceCount
         if let keys = args["start_key"] as? String, !keys.isEmpty { try await hands.press(Hands.parse(keys)) }
         onStep("빠르게 지켜보며 누르는 중")
-        while reflex.ended == nil {
+        reflexWatch?.cancel()
+        reflexWatch = nil
+        while reflex.ended == nil, Date().timeIntervalSince(started) < seconds {
             try? await Task.sleep(for: .milliseconds(80))
-            if Task.isCancelled { await reflex.stop("사용자가 멈춤") }
-            else if voiceCount != voice { await reflex.stop("사용자가 새로 말함") }
-            else if hands.lastUserPress > started { await reflex.stop("사용자가 직접 마우스나 키보드를 씀") }
-            else if let app, let now = front, now.processIdentifier != app { await reflex.stop("앞쪽 앱이 바뀜") }
-            else if Date().timeIntervalSince(started) > seconds + 3 { await reflex.stop("정한 시간이 다 됨") }
+            reflex.touch()
+            if Task.isCancelled { await stopReflex("사용자가 멈춤") }
+            else if let why = reflexShouldStop() { await stopReflex(why) }
         }
-        await reflex.stop("")
         try Task.checkCancellation()
+        let text = reflex.summary()
+        let film = reflex.film().flatMap(Eyes.jpeg)
+        // 점검: 기록 그림을 파일로도 남긴다.
+        if let dir = ProcessInfo.processInfo.environment["LIPSYNC_REFLEX_DUMP"], let film, let data = Data(base64Encoded: film) {
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            try? data.write(to: URL(filePath: dir).appending(path: "\(Int(Date().timeIntervalSince1970)).jpg"))
+        }
+        if reflex.ended == nil, keep {
+            // 비서가 결과를 보고 다음 것을 정하는 동안에도 규칙은 돈다. 멈춰야 할 일은 여기서 계속 살핀다.
+            reflexWatch = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(80))
+                    guard let self, !Task.isCancelled, let r = self.running else { return }
+                    if r.ended != nil { return }
+                    if let why = self.reflexShouldStop() { await r.stop(why); return }
+                }
+            }
+        } else if reflex.ended == nil {
+            await stopReflex("정한 시간이 다 됨")
+        }
         // 사용자가 손을 대서 멈춘 것이면 손을 뗄 때까지 기다린다. 바로 돌아가면 다음 조작이 마우스를 도로 가져간다.
         var fact = ""
         if hands.lastUserPress > started {
             onStep(PanelModel.yielding)
             fact = try await standBy(mine: mine, voice: voice).map { "\n" + $0 } ?? ""
         }
-        await eyes.settle()
+        if !keep { await eyes.settle() }
         let o = try await observe(display)
-        return Report(text: reflex.summary() + fact + "\n\n" + o.text, image: o.image)
+        let ended = reflex.ended.map { "\n끝난 까닭: \($0)" } ?? ""
+        let note = film == nil ? "" : "\n둘째 그림은 그동안의 기록이다. 시간 차례로 놓았고, 노란 네모는 그때 움직인 규칙의 자리다. 첫째 그림이 지금 화면이다."
+        return Report(text: before + text + (text.contains("끝난 까닭") ? "" : ended) + fact + note + "\n\n" + o.text, image: o.image, film: film)
     }
 
     func act(_ args: [String: Any]) async throws -> Report {

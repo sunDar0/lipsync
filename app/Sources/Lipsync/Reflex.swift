@@ -2,15 +2,20 @@ import AppKit
 import ScreenCaptureKit
 
 /// 화면의 좁은 곳을 빠르게 지켜보다가 정해 둔 변화가 보이면 바로 입력을 보낸다.
-/// 무엇을 보고 무엇을 누를지는 모델이 정한다. 여기서는 그것을 사람의 반사 신경만큼 빠르게 되풀이할 뿐이다.
+/// 무엇을 보고 무엇을 누를지는 모델이 정한다. 여기서는 그것을 사람의 반사 신경만큼 빠르게 되풀이하고,
+/// 그동안 무슨 일이 있었는지를 그림과 함께 사실대로 남길 뿐이다.
 final class Reflex: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+    enum Mode { case object, change, color }
+
     struct Rule {
         /// 지켜볼 곳. 모니터 안의 자리(포인트).
         var area: CGRect
         /// 1초마다 area 가 얼마나 옮겨지고 커지는지.
         var drift = CGRect.zero
-        /// true: 바탕과 다른 것이 들어오면. false: 처음 모습과 달라지면.
-        var object = true
+        var mode = Mode.object
+        /// color 일 때 찾을 색(파랑, 초록, 빨강).
+        var color: (UInt8, UInt8, UInt8) = (0, 0, 0)
+        var tolerance = 90
         var percent = 4.0
         var key: CGKeyCode?
         var flags: CGEventFlags = []
@@ -18,34 +23,62 @@ final class Reflex: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
         var click: CGPoint?
         var delay: TimeInterval = 0
         var cooldown: TimeInterval = 0.25
+        /// change 일 때: 0이면 처음 모습과 견주고, 0보다 크면 이만큼 전의 모습과 견준다. 천천히 변하는 것은 지나치고 갑자기 변한 것만 잡는다.
+        var window: TimeInterval = 0
+        /// 키를 누르고 있을 시간. 0이면 눌렀다 바로 뗀다.
+        var hold: TimeInterval = 0
+        /// 누르지 않고 지켜보기만 하는 규칙인지.
+        var watches: Bool { key == nil && click == nil }
     }
 
-    private let display: Display
-    private var rules: [Rule]
-    private let still: (area: CGRect, after: TimeInterval)?
-    private let limit: TimeInterval
+    /// 줄여 둔 화면 한 장.
+    private struct Thumb {
+        var t: Double
+        var bytes: [UInt8]
+    }
+
+    private struct Event {
+        var t: Double
+        var rule: Int
+        var area: CGRect
+        var thumb: Thumb?
+        /// 지켜만 보는 규칙일 때, 그보다 조금 더 전의 화면.
+        var earlier: Thumb?
+    }
+
+    let display: Display
+    /// 찍는 범위. 모니터 안의 자리(포인트). 규칙의 자리는 모두 이 안에 있어야 한다.
+    let view: CGRect
+    private var rules: [Rule] = []
+    private var still: (area: CGRect, after: TimeInterval)?
+    /// 새 지시 없이 이만큼 지나면 스스로 멈춘다.
+    private let idle: TimeInterval
     private let queue = DispatchQueue(label: "lipsync.reflex", qos: .userInteractive)
     private let hand = DispatchQueue(label: "lipsync.reflex.hand", qos: .userInteractive)
     private var stream: SCStream?
-    private var whole = CGRect.zero
+    /// 규칙을 마지막으로 정한 때. 기록의 시각은 여기서부터 잰다.
     private var began = Date()
+    private var touched = Date()
     private var firstFrame: Date?
-    private var baseline: [[UInt8]?]
-    private var lastFire: [Date]
-    private var fired: [[Double]]
+    private var baseline: [[UInt8]?] = []
+    /// 규칙마다, 조금 전의 모습들.
+    private var past: [[(t: Double, v: [UInt8])]] = []
+    private var lastFire: [Date] = []
+    private var fired: [[Double]] = []
+    private var downUntil: [Date?] = []
     private var lastStill: [UInt8] = []
     private var lastMotion = Date()
     private var frames = 0
     private var ending: String?
+    private var events: [Event] = []
+    private var ring: [Thumb] = []
+    private var periodic: [Thumb] = []
+    private var thumbSize = (w: 0, h: 0)
 
-    init(display: Display, rules: [Rule], still: (area: CGRect, after: TimeInterval)?, limit: TimeInterval) {
+    init(display: Display, view: CGRect, idle: TimeInterval) {
         self.display = display
-        self.rules = rules
-        self.still = still
-        self.limit = limit
-        baseline = Array(repeating: nil, count: rules.count)
-        lastFire = Array(repeating: .distantPast, count: rules.count)
-        fired = Array(repeating: [], count: rules.count)
+        self.view = view
+        self.idle = idle
     }
 
     /// 끝났으면 그 까닭.
@@ -56,29 +89,67 @@ final class Reflex: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
         guard let target = content.displays.first(where: { $0.displayID == display.id }) else {
             throw Failure("모니터 \(display.number) 을(를) 찾지 못했습니다.")
         }
-        let bounds = CGRect(origin: .zero, size: display.bounds.size)
-        var all = still?.area ?? .null
-        for r in rules { all = all.union(r.area).union(Self.moved(r, by: limit)) }
-        whole = all.intersection(bounds).integral
-        guard whole.width >= 4, whole.height >= 4 else { throw Failure("지켜볼 곳이 화면 밖이거나 너무 작습니다.") }
+        guard view.width >= 4, view.height >= 4 else { throw Failure("지켜볼 곳이 화면 밖이거나 너무 작습니다.") }
         let me = content.applications.filter { $0.processID == getpid() }
         let config = SCStreamConfiguration()
-        config.sourceRect = whole
-        config.width = Int(whole.width)
-        config.height = Int(whole.height)
+        config.sourceRect = view
+        config.width = Int(view.width)
+        config.height = Int(view.height)
         config.minimumFrameInterval = CMTime(value: 1, timescale: 60)
         config.queueDepth = 3
         config.showsCursor = false
         config.pixelFormat = kCVPixelFormatType_32BGRA
         let s = SCStream(filter: SCContentFilter(display: target, excludingApplications: me, exceptingWindows: []), configuration: config, delegate: self)
         try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
-        queue.sync { began = Date(); lastMotion = Date() }
         try await s.startCapture()
         stream = s
     }
 
+    /// 규칙을 정하거나 바꾼다. 돌아가는 채로 바꿔도 지켜보는 것이 끊기지 않는다.
+    func set(_ new: [Rule], still: (area: CGRect, after: TimeInterval)?) {
+        queue.sync {
+            releaseAll()
+            rules = new
+            self.still = still
+            baseline = Array(repeating: nil, count: new.count)
+            past = Array(repeating: [], count: new.count)
+            lastFire = Array(repeating: .distantPast, count: new.count)
+            fired = Array(repeating: [], count: new.count)
+            downUntil = Array(repeating: nil, count: new.count)
+            began = Date()
+            touched = began
+            lastMotion = began
+            firstFrame = nil
+            frames = 0
+            events = []
+            periodic = []
+            lastStill = []
+        }
+    }
+
+    /// 규칙은 그대로 두고 기록만 새로 시작한다.
+    func again() {
+        queue.sync {
+            fired = Array(repeating: [], count: rules.count)
+            began = Date()
+            touched = began
+            firstFrame = nil
+            frames = 0
+            events = []
+            periodic = []
+        }
+    }
+
+    var ruleCount: Int { queue.sync { rules.count } }
+
+    /// 비서가 아직 지켜보고 있다고 알린다. 알리지 않은 채 오래 지나면 스스로 멈춘다.
+    func touch() { queue.sync { touched = Date() } }
+
     func stop(_ why: String) async {
-        queue.sync { if ending == nil { ending = why } }
+        queue.sync {
+            if ending == nil { ending = why }
+            releaseAll()
+        }
         try? await stream?.stopCapture()
         stream = nil
     }
@@ -87,17 +158,83 @@ final class Reflex: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
     func summary() -> String {
         queue.sync {
             let ran = Date().timeIntervalSince(firstFrame ?? began)
-            var lines = [String(format: "%.1f초 동안 지켜봤다(화면 %d장, 초당 %.0f장). 끝난 까닭: %@", ran, frames, Double(frames) / max(ran, 0.1), ending ?? "")]
+            var lines = [String(format: "%.1f초 동안 지켜봤다(화면 %d장, 초당 %.0f장).", ran, frames, Double(frames) / max(ran, 0.1))
+                + (ending.map { " 끝난 까닭: \($0)" } ?? " 규칙은 지금도 돌아가고 있다.")]
             for (i, times) in fired.enumerated() {
                 let shown = times.suffix(12).map { String(format: "%.1f", $0) }.joined(separator: ", ")
-                lines.append("규칙 \(i + 1): \(times.count)번 눌렀다" + (times.isEmpty ? "" : " (누른 때, 초: \(times.count > 12 ? "… " : "")\(shown))"))
+                let did = rules[i].watches ? "달라졌다" : rules[i].hold > 0 ? "눌러 잡았다" : "눌렀다"
+                let c = rules[i].color
+                let tint = rules[i].mode == .color ? String(format: " [찾는 색 #%02X%02X%02X]", c.2, c.1, c.0) : ""
+                lines.append("규칙 \(i + 1)\(tint): \(times.count)번 \(did)" + (times.isEmpty ? "" : " (그때, 초: \(times.count > 12 ? "… " : "")\(shown))"))
             }
             return lines.joined(separator: "\n")
         }
     }
 
+    /// 그동안의 화면을 시간 차례로 모은 그림. 규칙이 움직인 순간과, 그 사이의 화면이 들어 있다.
+    func film() -> CGImage? {
+        let (cells, rects, source, names): ([(Thumb, String, CGRect?)], [CGRect], (w: Int, h: Int), [Bool]) = queue.sync {
+            var picked: [(Thumb, String, CGRect?)] = []
+            // 지켜만 보는 규칙이 달라진 때는 결과(부딪힘, 줄어듦)를 알려 주므로 먼저 넣는다.
+            let seen = events.filter { $0.thumb != nil && rules.indices.contains($0.rule) && rules[$0.rule].watches }
+            let acted = events.filter { $0.thumb != nil && rules.indices.contains($0.rule) && !rules[$0.rule].watches }
+            for e in Self.spread(seen, 3) {
+                if let b = e.earlier { picked.append((b, String(format: "%.1f초 · 규칙 %d 달라지기 %.1f초 전", b.t, e.rule + 1, e.t - b.t), e.area)) }
+                picked.append((e.thumb!, String(format: "%.1f초 · 규칙 %d 달라지기 직전", e.thumb!.t, e.rule + 1), e.area))
+            }
+            for e in Self.spread(acted, max(3, 9 - picked.count)) { picked.append((e.thumb!, String(format: "%.1f초 · 규칙 %d 누름", e.t, e.rule + 1), e.area)) }
+            for p in Self.spread(periodic, 12 - picked.count) { picked.append((p, String(format: "%.1f초", p.t), nil)) }
+            picked.sort { $0.0.t < $1.0.t }
+            return (picked, rules.map(\.area), thumbSize, rules.map(\.watches))
+        }
+        guard !cells.isEmpty, source.w > 0 else { return nil }
+        let columns = cells.count > 8 ? 3 : cells.count > 1 ? 2 : 1, rows = (cells.count + columns - 1) / columns
+        let gap = 4, label = 22
+        // 칸이 많으면 칸을 줄여 그림 전체의 크기를 지킨다.
+        let size = (w: columns == 3 ? source.w * 2 / 3 : source.w, h: columns == 3 ? source.h * 2 / 3 : source.h)
+        let width = columns * size.w + (columns - 1) * gap, height = rows * (size.h + label) + (rows - 1) * gap
+        guard let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
+        ctx.setFillColor(CGColor(gray: 0.1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let kx = CGFloat(size.w) / view.width, ky = CGFloat(size.h) / view.height
+        for (n, cell) in cells.enumerated() {
+            let x = CGFloat((n % columns) * (size.w + gap))
+            // 위에서 아래로 놓는다. 그리는 판은 아래가 0이다.
+            let top = CGFloat((n / columns) * (size.h + label + gap))
+            let y = CGFloat(height) - top - CGFloat(label + size.h)
+            if let image = Self.image(cell.0.bytes, source.w, source.h) { ctx.draw(image, in: CGRect(x: x, y: y, width: CGFloat(size.w), height: CGFloat(size.h))) }
+            func box(_ r: CGRect, _ color: CGColor, _ line: CGFloat) {
+                ctx.setStrokeColor(color)
+                ctx.setLineWidth(line)
+                ctx.stroke(CGRect(x: x + (r.minX - view.minX) * kx, y: y + CGFloat(size.h) - (r.maxY - view.minY) * ky, width: r.width * kx, height: r.height * ky))
+            }
+            if let hit = cell.2 { box(hit, CGColor(red: 1, green: 0.9, blue: 0, alpha: 1), 2) }
+            else { for (i, r) in rects.enumerated() { box(r, names[i] ? CGColor(red: 0.3, green: 0.9, blue: 1, alpha: 0.9) : CGColor(red: 1, green: 1, blue: 1, alpha: 0.8), 1) } }
+            let text = NSAttributedString(string: cell.1, attributes: [.font: NSFont.boldSystemFont(ofSize: 14), .foregroundColor: NSColor.white])
+            let line = CTLineCreateWithAttributedString(text)
+            ctx.textPosition = CGPoint(x: x + 6, y: y + CGFloat(size.h) + 6)
+            CTLineDraw(line, ctx)
+        }
+        return ctx.makeImage()
+    }
+
+    private static func spread<T>(_ list: [T], _ n: Int) -> [T] {
+        guard n > 0, !list.isEmpty else { return [] }
+        if list.count <= n { return list }
+        return (0..<n).map { list[$0 * (list.count - 1) / max(n - 1, 1)] }
+    }
+
+    private static func image(_ bytes: [UInt8], _ w: Int, _ h: Int) -> CGImage? {
+        guard bytes.count == w * h * 4, let provider = CGDataProvider(data: Data(bytes) as CFData) else { return nil }
+        return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                       bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
+                       provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+    }
+
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         if ending == nil { ending = "화면 캡처가 멈춤: \(error.localizedDescription)" }
+        releaseAll()
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -109,47 +246,102 @@ final class Reflex: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
         if firstFrame == nil { firstFrame = now; lastMotion = now }
         frames += 1
         let t = now.timeIntervalSince(firstFrame ?? now)
-        if t >= limit { ending = "정한 시간이 다 됨"; return }
+        if now.timeIntervalSince(touched) >= idle {
+            ending = String(format: "새 지시 없이 %.0f초가 지남", idle)
+            releaseAll()
+            return
+        }
         CVPixelBufferLockBaseAddress(pixels, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(pixels, .readOnly) }
 
+        // 줄인 화면을 조금씩 남겨 둔다. 무엇을 보고 눌렀는지, 누르지 않은 사이 무엇이 지나갔는지 보여 주는 데 쓴다.
+        var current: Thumb?
+        func thumb() -> Thumb? {
+            if current == nil { current = shrink(pixels).map { Thumb(t: t, bytes: $0) } }
+            return current
+        }
+        if ring.last.map({ t - $0.t >= 0.1 || t < $0.t }) ?? true, let s = thumb() {
+            ring.append(s)
+            if ring.count > 8 { ring.removeFirst() }
+        }
+        if periodic.last.map({ t - $0.t >= 1 }) ?? (t >= 0.3), let s = thumb() {
+            periodic.append(s)
+            // 길어지면 하나 걸러 하나씩 남겨 고르게 줄인다.
+            if periodic.count > 24 { periodic = periodic.enumerated().filter { $0.offset % 2 == 1 }.map(\.element) }
+        }
+
         for i in rules.indices {
             let r = rules[i]
-            let now8 = samples(pixels, Self.moved(r, by: t))
+            let area = Self.moved(r, by: now.timeIntervalSince(began))
+            let now8 = samples(pixels, area)
             guard !now8.isEmpty else { continue }
             let share: Double
-            if r.object {
-                share = Self.offBackground(now8)
-            } else if let old = baseline[i], old.count == now8.count {
+            switch r.mode {
+            case .object: share = Self.offBackground(now8)
+            case .color: share = Self.matching(now8, r.color, r.tolerance)
+            case .change where r.window > 0:
+                // 조금 전의 모습과 견준다. 그만큼 지난 것이 없으면 아직 견줄 수 없다.
+                past[i].append((t, now8))
+                while past[i].count > 2, t - past[i][1].t >= r.window { past[i].removeFirst() }
+                guard let old = past[i].first, t - old.t >= r.window, old.v.count == now8.count else { continue }
+                share = Self.differing(now8, old.v)
+            case .change:
+                guard let old = baseline[i], old.count == now8.count else {
+                    baseline[i] = now8
+                    continue
+                }
                 share = Self.differing(now8, old)
-            } else {
-                baseline[i] = now8
-                continue
             }
             guard share >= r.percent, now.timeIntervalSince(lastFire[i]) >= r.cooldown else { continue }
             lastFire[i] = now
+            // 누르고 있는 동안 다시 보이면 새로 누르지 않고 더 오래 잡는다.
+            if r.hold > 0, let until = downUntil[i], until > now {
+                downUntil[i] = now.addingTimeInterval(r.delay + r.hold)
+                continue
+            }
             fired[i].append(t)
-            hand.asyncAfter(deadline: .now() + r.delay) { [weak self] in self?.send(r) }
+            // 지켜만 보는 규칙은 달라지기 조금 전의 화면들이 까닭을 보여 준다.
+            if r.watches {
+                events.append(Event(t: t, rule: i, area: area, thumb: ring.last { t - $0.t >= 0.1 } ?? ring.last, earlier: ring.last { t - $0.t >= 0.5 }))
+            } else {
+                events.append(Event(t: t, rule: i, area: area, thumb: thumb()))
+            }
+            // 길어지면 하나 걸러 하나씩 남겨, 처음부터 끝까지 고르게 남긴다.
+            if events.count > 80 { events = events.enumerated().filter { $0.offset % 2 == 1 }.map(\.element) }
+            if r.watches { continue }
+            if r.hold > 0, r.key != nil {
+                downUntil[i] = now.addingTimeInterval(r.delay + r.hold)
+                hand.asyncAfter(deadline: .now() + r.delay) { [weak self] in self?.press(i, r) }
+            } else {
+                hand.asyncAfter(deadline: .now() + r.delay) { [weak self] in self?.tap(r) }
+            }
         }
 
         if let still {
             let s = samples(pixels, still.area)
             if s.count != lastStill.count || Self.differing(s, lastStill) > 0.5 { lastMotion = now }
             lastStill = s
-            if now.timeIntervalSince(lastMotion) >= still.after { ending = String(format: "지켜보던 곳이 %.1f초 동안 움직이지 않음", still.after) }
+            if now.timeIntervalSince(lastMotion) >= still.after {
+                ending = String(format: "지켜보던 곳이 %.1f초 동안 움직이지 않음", still.after)
+                releaseAll()
+            }
         }
     }
 
-    private func send(_ r: Rule) {
+    private func key(_ r: Rule, down: Bool) {
+        guard let key = r.key else { return }
+        let e = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down)
+        e?.flags = r.flags
+        e?.setIntegerValueField(.eventSourceUserData, value: Hands.mark)
+        e?.post(tap: .cghidEventTap)
+    }
+
+    private func tap(_ r: Rule) {
         guard queue.sync(execute: { ending == nil }) else { return }
-        if let key = r.key {
-            for down in [true, false] {
-                let e = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down)
-                e?.flags = r.flags
-                e?.setIntegerValueField(.eventSourceUserData, value: Hands.mark)
-                e?.post(tap: .cghidEventTap)
-                usleep(12_000)
-            }
+        if r.key != nil {
+            key(r, down: true)
+            usleep(12_000)
+            key(r, down: false)
         } else if let p = r.click {
             for type in [CGEventType.leftMouseDown, .leftMouseUp] {
                 let e = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: p, mouseButton: .left)
@@ -160,47 +352,113 @@ final class Reflex: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
         }
     }
 
+    /// 키를 누르고, 놓을 때가 되면 놓는다. 그사이 더 잡으라고 했으면 그때까지 기다린다.
+    private func press(_ i: Int, _ r: Rule) {
+        guard queue.sync(execute: { ending == nil && downUntil.indices.contains(i) && downUntil[i] != nil }) else { return }
+        key(r, down: true)
+        release(i, r)
+    }
+
+    private func release(_ i: Int, _ r: Rule) {
+        let until: Date? = queue.sync { downUntil.indices.contains(i) ? downUntil[i] : nil }
+        guard let until else { return }
+        let left = until.timeIntervalSinceNow
+        if left > 0.005 {
+            hand.asyncAfter(deadline: .now() + left) { [weak self] in self?.release(i, r) }
+            return
+        }
+        key(r, down: false)
+        queue.sync { if downUntil.indices.contains(i), downUntil[i] == until { downUntil[i] = nil } }
+    }
+
+    /// 잡고 있던 키를 모두 놓는다. queue 안에서 부른다.
+    private func releaseAll() {
+        for i in downUntil.indices where downUntil[i] != nil {
+            downUntil[i] = nil
+            let r = rules[i]
+            hand.async { [weak self] in self?.key(r, down: false) }
+        }
+    }
+
     private static func moved(_ r: Rule, by t: TimeInterval) -> CGRect {
         let k = CGFloat(t)
         return CGRect(x: r.area.minX + r.drift.minX * k, y: r.area.minY + r.drift.minY * k,
                       width: max(2, r.area.width + r.drift.width * k), height: max(2, r.area.height + r.drift.height * k))
     }
 
-    /// 그 자리를 격자로 훑은 밝기.
-    private func samples(_ pixels: CVPixelBuffer, _ area: CGRect) -> [UInt8] {
-        guard let base = CVPixelBufferGetBaseAddress(pixels)?.assumingMemoryBound(to: UInt8.self) else { return [] }
+    /// 화면 전체를 줄인다. 가로 640까지.
+    private func shrink(_ pixels: CVPixelBuffer) -> [UInt8]? {
+        guard let base = CVPixelBufferGetBaseAddress(pixels)?.assumingMemoryBound(to: UInt8.self) else { return nil }
         let width = CVPixelBufferGetWidth(pixels), height = CVPixelBufferGetHeight(pixels), row = CVPixelBufferGetBytesPerRow(pixels)
-        let kx = CGFloat(width) / whole.width, ky = CGFloat(height) / whole.height
-        let a = CGRect(x: (area.minX - whole.minX) * kx, y: (area.minY - whole.minY) * ky, width: area.width * kx, height: area.height * ky)
-            .intersection(CGRect(x: 0, y: 0, width: width, height: height))
-        guard a.width >= 1, a.height >= 1 else { return [] }
-        let nx = min(40, max(1, Int(a.width))), ny = min(40, max(1, Int(a.height)))
-        var out: [UInt8] = []
-        out.reserveCapacity(nx * ny)
-        for j in 0..<ny {
-            let y = min(height - 1, Int(a.minY + a.height * (CGFloat(j) + 0.5) / CGFloat(ny)))
-            for i in 0..<nx {
-                let x = min(width - 1, Int(a.minX + a.width * (CGFloat(i) + 0.5) / CGFloat(nx)))
-                let p = base + y * row + x * 4
-                out.append(UInt8((Int(p[0]) + Int(p[1]) * 2 + Int(p[2])) / 4))
+        guard width > 0, height > 0 else { return nil }
+        let w = min(640, width), h = max(1, height * w / width)
+        thumbSize = (w, h)
+        var out = [UInt8](repeating: 0, count: w * h * 4)
+        out.withUnsafeMutableBufferPointer { o in
+            for j in 0..<h {
+                let y = min(height - 1, j * height / h)
+                for i in 0..<w {
+                    let x = min(width - 1, i * width / w)
+                    let p = base + y * row + x * 4, q = (j * w + i) * 4
+                    o[q] = p[0]; o[q + 1] = p[1]; o[q + 2] = p[2]; o[q + 3] = 255
+                }
             }
         }
         return out
     }
 
+    /// 그 자리를 격자로 훑은 색. 점마다 파랑, 초록, 빨강.
+    private func samples(_ pixels: CVPixelBuffer, _ area: CGRect) -> [UInt8] {
+        guard let base = CVPixelBufferGetBaseAddress(pixels)?.assumingMemoryBound(to: UInt8.self) else { return [] }
+        let width = CVPixelBufferGetWidth(pixels), height = CVPixelBufferGetHeight(pixels), row = CVPixelBufferGetBytesPerRow(pixels)
+        let kx = CGFloat(width) / view.width, ky = CGFloat(height) / view.height
+        let a = CGRect(x: (area.minX - view.minX) * kx, y: (area.minY - view.minY) * ky, width: area.width * kx, height: area.height * ky)
+            .intersection(CGRect(x: 0, y: 0, width: width, height: height))
+        guard a.width >= 1, a.height >= 1 else { return [] }
+        let nx = min(40, max(1, Int(a.width))), ny = min(40, max(1, Int(a.height)))
+        var out: [UInt8] = []
+        out.reserveCapacity(nx * ny * 3)
+        for j in 0..<ny {
+            let y = min(height - 1, Int(a.minY + a.height * (CGFloat(j) + 0.5) / CGFloat(ny)))
+            for i in 0..<nx {
+                let x = min(width - 1, Int(a.minX + a.width * (CGFloat(i) + 0.5) / CGFloat(nx)))
+                let p = base + y * row + x * 4
+                out.append(p[0]); out.append(p[1]); out.append(p[2])
+            }
+        }
+        return out
+    }
+
+    private static func light(_ v: [UInt8], _ i: Int) -> Int { (Int(v[i]) + Int(v[i + 1]) * 2 + Int(v[i + 2])) / 4 }
+
     /// 가장 흔한 밝기(바탕)와 뚜렷이 다른 점의 비율(%). 화면이 통째로 밝아지거나 어두워져도 흔들리지 않는다.
     private static func offBackground(_ v: [UInt8]) -> Double {
         var bins = [Int](repeating: 0, count: 16)
-        for x in v { bins[Int(x) >> 4] += 1 }
+        let n = v.count / 3
+        for i in 0..<n { bins[light(v, i * 3) >> 4] += 1 }
         let mode = bins.indices.max { bins[$0] < bins[$1] } ?? 0
         let center = mode * 16 + 8
-        let off = v.reduce(0) { $0 + (abs(Int($1) - center) > 40 ? 1 : 0) }
-        return Double(off) * 100 / Double(v.count)
+        var off = 0
+        for i in 0..<n where abs(light(v, i * 3) - center) > 40 { off += 1 }
+        return Double(off) * 100 / Double(max(n, 1))
+    }
+
+    /// 찾는 색과 가까운 점의 비율(%).
+    private static func matching(_ v: [UInt8], _ c: (UInt8, UInt8, UInt8), _ tolerance: Int) -> Double {
+        let n = v.count / 3
+        var hit = 0
+        for i in 0..<n {
+            let d = abs(Int(v[i * 3]) - Int(c.0)) + abs(Int(v[i * 3 + 1]) - Int(c.1)) + abs(Int(v[i * 3 + 2]) - Int(c.2))
+            if d <= tolerance { hit += 1 }
+        }
+        return Double(hit) * 100 / Double(max(n, 1))
     }
 
     private static func differing(_ a: [UInt8], _ b: [UInt8]) -> Double {
         guard a.count == b.count, !a.isEmpty else { return 100 }
-        let off = zip(a, b).reduce(0) { $0 + (abs(Int($1.0) - Int($1.1)) > 28 ? 1 : 0) }
-        return Double(off) * 100 / Double(a.count)
+        let n = a.count / 3
+        var off = 0
+        for i in 0..<n where abs(light(a, i * 3) - light(b, i * 3)) > 28 { off += 1 }
+        return Double(off) * 100 / Double(max(n, 1))
     }
 }
