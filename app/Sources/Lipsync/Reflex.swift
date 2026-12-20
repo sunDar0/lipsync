@@ -21,6 +21,8 @@ final class Reflex: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
         var flags: CGEventFlags = []
         /// 누를 자리. 화면 전체 좌표.
         var click: CGPoint?
+        /// 정해 둔 자리가 아니라, 찾은 것이 있는 그 자리를 누른다.
+        var aim = false
         var delay: TimeInterval = 0
         var cooldown: TimeInterval = 0.25
         /// change 일 때: 0이면 처음 모습과 견주고, 0보다 크면 이만큼 전의 모습과 견준다. 천천히 변하는 것은 지나치고 갑자기 변한 것만 잡는다.
@@ -28,7 +30,7 @@ final class Reflex: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
         /// 키를 누르고 있을 시간. 0이면 눌렀다 바로 뗀다.
         var hold: TimeInterval = 0
         /// 누르지 않고 지켜보기만 하는 규칙인지.
-        var watches: Bool { key == nil && click == nil }
+        var watches: Bool { key == nil && click == nil && !aim }
     }
 
     /// 줄여 둔 화면 한 장.
@@ -44,6 +46,8 @@ final class Reflex: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
         var thumb: Thumb?
         /// 지켜만 보는 규칙일 때, 그보다 조금 더 전의 화면.
         var earlier: Thumb?
+        /// 사용자가 직접 한 것이면 무엇을 했는지.
+        var user: String?
     }
 
     let display: Display
@@ -65,6 +69,9 @@ final class Reflex: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
     private var past: [[(t: Double, v: [UInt8])]] = []
     private var lastFire: [Date] = []
     private var fired: [[Double]] = []
+    /// 이 규칙들을 건 뒤로 규칙마다 움직인 횟수. 기록을 새로 시작해도 이어 센다.
+    private var totals: [Int] = []
+    private var ruleSince = Date()
     private var downUntil: [Date?] = []
     private var lastStill: [UInt8] = []
     private var lastMotion = Date()
@@ -74,6 +81,11 @@ final class Reflex: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
     private var ring: [Thumb] = []
     private var periodic: [Thumb] = []
     private var thumbSize = (w: 0, h: 0)
+    /// 마지막으로 뽑은 점들의 가로·세로 수와 그 범위(모니터 안의 포인트).
+    private var grid = (nx: 0, ny: 0, area: CGRect.zero)
+    /// 사용자가 직접 누른 것: 언제, 무엇을, 얼마나 오래.
+    private var userDid: [(t: Double, what: String, held: Double?)] = []
+    private var userDown: [String: Int] = [:]
 
     init(display: Display, view: CGRect, idle: TimeInterval) {
         self.display = display
@@ -115,6 +127,8 @@ final class Reflex: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
             past = Array(repeating: [], count: new.count)
             lastFire = Array(repeating: .distantPast, count: new.count)
             fired = Array(repeating: [], count: new.count)
+            totals = Array(repeating: 0, count: new.count)
+            ruleSince = Date()
             downUntil = Array(repeating: nil, count: new.count)
             began = Date()
             touched = began
@@ -124,6 +138,8 @@ final class Reflex: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
             events = []
             periodic = []
             lastStill = []
+            userDid = []
+            userDown = [:]
         }
     }
 
@@ -137,10 +153,29 @@ final class Reflex: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
             frames = 0
             events = []
             periodic = []
+            userDid = []
+            userDown = [:]
         }
     }
 
     var ruleCount: Int { queue.sync { rules.count } }
+
+    /// 사용자가 직접 무엇을 눌렀거나 뗐다. 해 보이는 것을 지켜볼 때, 그 순간의 화면과 함께 남긴다.
+    func user(_ what: String, down: Bool) {
+        queue.async { [self] in
+            guard ending == nil, let first = firstFrame else { return }
+            let t = Date().timeIntervalSince(first)
+            if down {
+                guard userDown[what] == nil, userDid.count < 400 else { return }
+                userDown[what] = userDid.count
+                userDid.append((t, what, nil))
+                events.append(Event(t: t, rule: -1, area: .null, thumb: ring.last, user: what))
+                if events.count > 80 { events = events.enumerated().filter { $0.offset % 2 == 1 }.map(\.element) }
+            } else if let i = userDown.removeValue(forKey: what), userDid.indices.contains(i) {
+                userDid[i].held = t - userDid[i].t
+            }
+        }
+    }
 
     /// 비서가 아직 지켜보고 있다고 알린다. 알리지 않은 채 오래 지나면 스스로 멈춘다.
     func touch() { queue.sync { touched = Date() } }
@@ -167,6 +202,21 @@ final class Reflex: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
                 let tint = rules[i].mode == .color ? String(format: " [찾는 색 #%02X%02X%02X]", c.2, c.1, c.0) : ""
                 lines.append("규칙 \(i + 1)\(tint): \(times.count)번 \(did)" + (times.isEmpty ? "" : " (그때, 초: \(times.count > 12 ? "… " : "")\(shown))"))
             }
+            // 규칙을 바꾸기 전과 견줄 수 있게, 같은 규칙으로 지금까지 얼마나 움직였는지도 적는다.
+            let whole = Date().timeIntervalSince(ruleSince)
+            if !rules.isEmpty, whole > ran + 2 {
+                let per = totals.enumerated().map { String(format: "규칙 %d은 %d번(10초에 %.1f번)", $0.offset + 1, $0.element, Double($0.element) * 10 / whole) }.joined(separator: ", ")
+                lines.append(String(format: "이 규칙들을 건 뒤 %.0f초 동안: %@", whole, per))
+            }
+            if rules.isEmpty { lines.append("규칙 없이 지켜보기만 했다. 기록 그림에 그동안 지나간 화면이 시간 차례로 있다.") }
+            if !userDid.isEmpty {
+                var by: [String: (n: Int, held: Double, k: Int)] = [:]
+                for u in userDid { var b = by[u.what] ?? (0, 0, 0); b.n += 1; if let h = u.held { b.held += h; b.k += 1 }; by[u.what] = b }
+                let each = by.sorted { $0.value.n > $1.value.n }.map { String(format: "%@ %d번(평균 %.2f초 누름)", $0.key, $0.value.n, $0.value.k > 0 ? $0.value.held / Double($0.value.k) : 0) }.joined(separator: ", ")
+                lines.append("사용자가 직접 누른 것: " + each)
+                let list = userDid.prefix(60).map { String(format: "%.1f %@%@", $0.t, $0.what, ($0.held ?? 0) >= 0.25 ? String(format: "(%.1f초)", $0.held!) : "") }.joined(separator: ", ")
+                lines.append("누른 때(초): " + list + (userDid.count > 60 ? " …" : ""))
+            }
             return lines.joined(separator: "\n")
         }
     }
@@ -176,13 +226,15 @@ final class Reflex: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
         let (cells, rects, source, names): ([(Thumb, String, CGRect?)], [CGRect], (w: Int, h: Int), [Bool]) = queue.sync {
             var picked: [(Thumb, String, CGRect?)] = []
             // 지켜만 보는 규칙이 달라진 때는 결과(부딪힘, 줄어듦)를 알려 주므로 먼저 넣는다.
+            // 사용자가 직접 누른 순간은 무엇을 보고 눌렀는지를 보여 주므로 가장 먼저 넣는다.
+            for e in Self.spread(events.filter { $0.thumb != nil && $0.user != nil }, 10) { picked.append((e.thumb!, String(format: "%.1f초 · 사용자가 %@ 누름", e.t, e.user!), nil)) }
             let seen = events.filter { $0.thumb != nil && rules.indices.contains($0.rule) && rules[$0.rule].watches }
             let acted = events.filter { $0.thumb != nil && rules.indices.contains($0.rule) && !rules[$0.rule].watches }
             for e in Self.spread(seen, 3) {
                 if let b = e.earlier { picked.append((b, String(format: "%.1f초 · 규칙 %d 달라지기 %.1f초 전", b.t, e.rule + 1, e.t - b.t), e.area)) }
                 picked.append((e.thumb!, String(format: "%.1f초 · 규칙 %d 달라지기 직전", e.thumb!.t, e.rule + 1), e.area))
             }
-            for e in Self.spread(acted, max(3, 9 - picked.count)) { picked.append((e.thumb!, String(format: "%.1f초 · 규칙 %d 누름", e.t, e.rule + 1), e.area)) }
+            for e in Self.spread(acted, picked.count >= 10 ? 0 : max(3, 9 - picked.count)) { picked.append((e.thumb!, String(format: "%.1f초 · 규칙 %d 누름", e.t, e.rule + 1), e.area)) }
             for p in Self.spread(periodic, 12 - picked.count) { picked.append((p, String(format: "%.1f초", p.t), nil)) }
             picked.sort { $0.0.t < $1.0.t }
             return (picked, rules.map(\.area), thumbSize, rules.map(\.watches))
@@ -271,7 +323,7 @@ final class Reflex: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
         }
 
         for i in rules.indices {
-            let r = rules[i]
+            var r = rules[i]
             let area = Self.moved(r, by: now.timeIntervalSince(began))
             let now8 = samples(pixels, area)
             guard !now8.isEmpty else { continue }
@@ -294,12 +346,18 @@ final class Reflex: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
             }
             guard share >= r.percent, now.timeIntervalSince(lastFire[i]) >= r.cooldown else { continue }
             lastFire[i] = now
+            // 찾은 것이 있는 자리를 누르는 규칙이면 그 한가운데를 구한다.
+            if r.aim {
+                guard let p = found(now8, r) else { continue }
+                r.click = p
+            }
             // 누르고 있는 동안 다시 보이면 새로 누르지 않고 더 오래 잡는다.
             if r.hold > 0, let until = downUntil[i], until > now {
                 downUntil[i] = now.addingTimeInterval(r.delay + r.hold)
                 continue
             }
             fired[i].append(t)
+            totals[i] += 1
             // 지켜만 보는 규칙은 달라지기 조금 전의 화면들이 까닭을 보여 준다.
             if r.watches {
                 events.append(Event(t: t, rule: i, area: area, thumb: ring.last { t - $0.t >= 0.1 } ?? ring.last, earlier: ring.last { t - $0.t >= 0.5 }))
@@ -418,6 +476,7 @@ final class Reflex: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
         let nx = min(40, max(1, Int(a.width))), ny = min(40, max(1, Int(a.height)))
         var out: [UInt8] = []
         out.reserveCapacity(nx * ny * 3)
+        grid = (nx, ny, CGRect(x: a.minX / kx + view.minX, y: a.minY / ky + view.minY, width: a.width / kx, height: a.height / ky))
         for j in 0..<ny {
             let y = min(height - 1, Int(a.minY + a.height * (CGFloat(j) + 0.5) / CGFloat(ny)))
             for i in 0..<nx {
@@ -441,6 +500,31 @@ final class Reflex: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
         var off = 0
         for i in 0..<n where abs(light(v, i * 3) - center) > 40 { off += 1 }
         return Double(off) * 100 / Double(max(n, 1))
+    }
+
+    /// 찾은 점들의 한가운데. 화면 전체 좌표. 색을 찾는 규칙은 그 색인 점, 나머지는 바탕과 다른 점.
+    private func found(_ v: [UInt8], _ r: Rule) -> CGPoint? {
+        let (nx, ny, area) = grid
+        guard nx > 0, ny > 0, v.count == nx * ny * 3 else { return nil }
+        var center = 0
+        if r.mode != .color {
+            var bins = [Int](repeating: 0, count: 16)
+            for i in 0..<(nx * ny) { bins[Self.light(v, i * 3) >> 4] += 1 }
+            center = (bins.indices.max { bins[$0] < bins[$1] } ?? 0) * 16 + 8
+        }
+        var sx = 0.0, sy = 0.0, n = 0.0
+        for j in 0..<ny {
+            for i in 0..<nx {
+                let k = (j * nx + i) * 3
+                let hit = r.mode == .color
+                    ? abs(Int(v[k]) - Int(r.color.0)) + abs(Int(v[k + 1]) - Int(r.color.1)) + abs(Int(v[k + 2]) - Int(r.color.2)) <= r.tolerance
+                    : abs(Self.light(v, k) - center) > 40
+                if hit { sx += Double(i) + 0.5; sy += Double(j) + 0.5; n += 1 }
+            }
+        }
+        guard n > 0 else { return nil }
+        return CGPoint(x: display.bounds.minX + area.minX + area.width * sx / n / Double(nx),
+                       y: display.bounds.minY + area.minY + area.height * sy / n / Double(ny))
     }
 
     /// 찾는 색과 가까운 점의 비율(%).

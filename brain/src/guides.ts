@@ -138,6 +138,17 @@ export function show(id: string): string {
   ].filter(Boolean).join('\n')
 }
 
+/** 그 프로그램에 저장해 둔 빠른 규칙의 이름과 설명. 앱이 적은 파일을 읽기만 한다. */
+export function reflexes(app: string): string {
+  const key = app.normalize('NFC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '') || 'unknown'
+  try {
+    const all = JSON.parse(readFileSync(join(folder, 'reflexes', `${key}.json`), 'utf8')) as Record<string, { about?: string; rules?: unknown[] }>
+    return Object.entries(all).map(([name, e]) => `- ${name} (규칙 ${e.rules?.length ?? 0}개)${e.about ? `: ${e.about}` : ''}`).join('\n')
+  } catch {
+    return ''
+  }
+}
+
 export function index(): string {
   return all()
     .sort((a, b) => a.app.localeCompare(b.app))

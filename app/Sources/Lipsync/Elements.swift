@@ -231,6 +231,12 @@ actor Elements {
         return (names, pid, secure)
     }
 
+    /// 글을 쓰는 칸에 초점이 있는지.
+    func focusIsText() -> Bool {
+        guard let f = Self.element(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute) else { return false }
+        return ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"].contains(Self.string(f, kAXRoleAttribute))
+    }
+
     func focusIsSecure() -> Bool {
         guard let f = Self.element(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute) else { return false }
         return Self.string(f, kAXSubroleAttribute) == "AXSecureTextField"

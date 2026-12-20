@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import UniformTypeIdentifiers
 import Vision
 
@@ -570,6 +571,56 @@ final class Operator {
     private var running: Reflex?
     private var reflexWatch: Task<Void, Never>?
     private var reflexFacts: (app: pid_t?, voice: Int, started: Date)?
+    /// 사용자가 해 보이는 것을 지켜보는 동안, 누른 때와 그 순간의 화면을 남기는 것.
+    private var showFilm: Reflex?
+    private var showMonitor: Any?
+    private var textFocus = (at: Date.distantPast, on: false)
+
+    /// 글을 쓰는 칸에 초점이 있는지. 그런 때는 무슨 키인지 남기지 않는다. 조금 전에 알아 둔 것을 쓰고, 오래됐으면 다시 알아본다.
+    private func typingText() -> Bool {
+        if Date().timeIntervalSince(textFocus.at) >= 0.5 {
+            textFocus.at = Date()
+            Task { textFocus.on = await elements.focusIsText() }
+        }
+        return IsSecureEventInputEnabled() || textFocus.on
+    }
+
+    /// 사용자가 누르는 때와 그 순간의 화면을 남기기 시작한다. 빠르게 흘러가는 일을 해 보일 때, 무엇을 보고 눌렀는지를 알 수 있다.
+    private func showStart() async {
+        guard running == nil, showFilm == nil else { return }
+        let display = frontDisplay()
+        let r = Reflex(display: display, view: reflexView(display).integral, idle: 1800)
+        r.set([], still: nil)
+        guard (try? await r.start()) != nil else { return }
+        showFilm = r
+        textFocus = (Date(), await elements.focusIsText())
+        showMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .keyUp, .leftMouseDown, .leftMouseUp]) { [weak self, weak r] e in
+            guard e.cgEvent?.getIntegerValueField(.eventSourceUserData) != Hands.mark else { return }
+            if (e.type == .keyDown || e.type == .keyUp), e.isARepeat { return }
+            let (type, code, chars) = (e.type, e.keyCode, e.charactersIgnoringModifiers?.lowercased())
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                var what = "마우스"
+                if type == .keyDown || type == .keyUp {
+                    let special: [UInt16: String] = [49: "space", 36: "return", 53: "esc", 48: "tab", 123: "left", 124: "right", 125: "down", 126: "up", 51: "delete"]
+                    what = self.typingText() ? "(글자)" : special[code] ?? chars ?? "키"
+                }
+                r?.user(what, down: type == .keyDown || type == .leftMouseDown)
+            }
+        }
+    }
+
+    /// 남기던 것을 멈추고, 누른 때의 요약과 기록 그림을 준다. 빠르게 누른 것이 없으면 아무것도 주지 않는다.
+    private func showStop() async -> (text: String, film: String?)? {
+        if let m = showMonitor { NSEvent.removeMonitor(m); showMonitor = nil }
+        guard let r = showFilm else { return nil }
+        showFilm = nil
+        let text = r.summary()
+        let film = r.film().flatMap(Eyes.jpeg)
+        await r.stop("지켜보기를 마침")
+        guard text.contains("사용자가 직접 누른 것") else { return nil }
+        return (text.split(separator: "\n").filter { $0.contains("사용자가 직접 누른 것") || $0.contains("누른 때(초)") }.joined(separator: "\n"), film)
+    }
 
     /// 돌려 둔 빠른 규칙을 멈춘다.
     func stopReflex(_ why: String) async {
@@ -587,6 +638,44 @@ final class Operator {
         if hands.lastUserPress > f.started { return "사용자가 직접 마우스나 키보드를 씀" }
         if let app = f.app, let now = front, now.processIdentifier != app { return "앞쪽 앱이 바뀜" }
         return nil
+    }
+
+    /// 지금 돌아가는 규칙을, 창 안의 비율로 적은 것. 저장해 두었다가 창의 크기나 자리가 달라져도 다시 쓸 수 있다.
+    private var reflexSpec: [[String: Any]] = []
+    /// 지금 돌아가는 규칙이 저장돼 있는지.
+    private var reflexSaved = false
+
+    /// save 가 있으면 지금 돌아가는 규칙을 그 이름으로 저장한다. 저장했으면 알릴 말을 준다.
+    private func saveReflex(_ raw: [String: Any]) throws -> String {
+        guard let name = (raw["save"] as? String)?.trimmingCharacters(in: .whitespaces), !name.isEmpty else { return "" }
+        guard !reflexSpec.isEmpty else { throw Failure("저장할 규칙이 없다. 누르는 규칙을 돌리고 있을 때 저장한다.") }
+        let app = front?.localizedName ?? ""
+        var all = savedReflexes(app)
+        guard all[name] != nil || all.count < 30 else { throw Failure("이 프로그램에 저장된 규칙이 이미 30개다. 있는 이름에 덮어쓴다: " + all.keys.sorted().joined(separator: ", ")) }
+        all[name] = ["rules": reflexSpec, "about": String((raw["about"] as? String ?? "").prefix(300)), "saved": ISO8601DateFormatter().string(from: Date())]
+        let file = Self.reflexFile(app)
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let data = try? JSONSerialization.data(withJSONObject: all, options: [.prettyPrinted, .sortedKeys]) { try data.write(to: file, options: .atomic) }
+        reflexSaved = true
+        return "\n규칙 \(reflexSpec.count)개를 '\(name)' 으로 저장했다. 다음에는 load 에 이 이름을 주면 지금 창에 맞춰 바로 돌아간다."
+    }
+
+    private static func reflexFile(_ app: String) -> URL {
+        let key = String(app.precomposedStringWithCanonicalMapping.lowercased().unicodeScalars.filter { CharacterSet.letters.contains($0) || CharacterSet.decimalDigits.contains($0) })
+        return URL(filePath: ProcessInfo.processInfo.environment["LIPSYNC_GUIDES"] ?? Brain.guides.path).appending(path: "reflexes").appending(path: (key.isEmpty ? "unknown" : key) + ".json")
+    }
+
+    private func savedReflexes(_ app: String) -> [String: [String: Any]] {
+        guard let data = try? Data(contentsOf: Self.reflexFile(app)), let all = try? JSONSerialization.jsonObject(with: data) as? [String: [String: Any]] else { return [:] }
+        return all
+    }
+
+    /// 기록에 남길 범위: 앞 창. 모니터 안의 자리(포인트).
+    private func reflexView(_ display: Display) -> CGRect {
+        let k = display.pointsPerPixel, bounds = CGRect(origin: .zero, size: display.bounds.size)
+        if let z = zoom { return CGRect(x: z.origin.x * k, y: z.origin.y * k, width: z.size.width / z.scale * k, height: z.size.height / z.scale * k).intersection(bounds) }
+        if let w = frontWindow()?.frame, Display.holding(w) == display { return w.offsetBy(dx: -display.bounds.minX, dy: -display.bounds.minY).intersection(bounds) }
+        return bounds
     }
 
     /// 모델에 보낸 그림에서 그 점의 색(파랑, 초록, 빨강). 둘레 몇 점을 고르게 본다.
@@ -607,11 +696,18 @@ final class Operator {
 
     /// 보고 누르기에는 너무 빠른 일: 모델이 정한 곳을 빠르게 지켜보다가 정한 변화가 보이면 바로 누른다.
     func reflex(_ raw: [String: Any]) async throws -> Report {
+        // 이 차례에 들은 말까지는 알고 하는 조작이다. 그 뒤에 새로 말하면 멈춘다.
+        actVoice = voiceCount
         if raw["stop"] as? Bool == true {
             let was = running
+            // 멈추면서 저장하라고 했으면 멈추기 전에 저장한다.
+            var saved = try saveReflex(raw)
+            if saved.isEmpty, was != nil, !reflexSpec.isEmpty, !reflexSaved {
+                saved = "\n방금 멈춘 규칙은 저장되지 않았다. 다음에도 쓸 만큼 통했으면 다시 돌릴 때 save 로 저장한다."
+            }
             await stopReflex("비서가 멈춤")
             let o = try await observe(shot?.display ?? frontDisplay())
-            return Report(text: (was.map { $0.summary() } ?? "돌아가던 규칙이 없다.") + "\n\n" + o.text, image: o.image, film: was?.film().flatMap(Eyes.jpeg))
+            return Report(text: (was.map { $0.summary() } ?? "돌아가던 규칙이 없다.") + saved + "\n\n" + o.text, image: o.image, film: was?.film().flatMap(Eyes.jpeg))
         }
         // 색은 모델이 본 그림에서 읽는다. 좌표를 바꾸기 전에 읽어 둔다.
         let rawRules = raw["rules"] as? [[String: Any]] ?? []
@@ -632,6 +728,7 @@ final class Operator {
             return CGRect(x: x * k, y: y * k, width: w * k, height: h * k)
         }
         var rules: [Reflex.Rule] = []
+        var keyNames: [String] = []
         for (n, raw) in (args["rules"] as? [[String: Any]] ?? []).enumerated() {
             guard let area = rect(raw["region"]) else { throw Failure("규칙마다 region 이 있어야 한다.") }
             var rule = Reflex.Rule(area: area)
@@ -655,10 +752,56 @@ final class Operator {
             rule.window = min(max(Double(number(raw["within_ms"]) ?? 0), 0), 5000) / 1000
             if let keys = raw["key"] as? String, !keys.isEmpty {
                 (rule.key, rule.flags) = try Hands.keyCode(Hands.parse(keys))
+                keyNames.append(keys)
             } else if let c = raw["click"] as? [String: Any], let x = number(c["x"]), let y = number(c["y"]) {
                 rule.click = try screenPoint(x, y)
+                keyNames.append("")
+            } else {
+                rule.aim = raw["click_found"] as? Bool == true
+                keyNames.append("")
             }
             rules.append(rule)
+        }
+        // 저장해 둔 규칙을 불러온다. 창 안의 비율로 적혀 있으니 지금 창에 맞춰 편다.
+        let loaded = raw["load"] as? String
+        if let name = loaded {
+            let app = front?.localizedName ?? ""
+            let all = savedReflexes(app)
+            guard let entry = all[name], let specs = entry["rules"] as? [[String: Any]] else {
+                throw Failure("'\(name)' 이라는 저장된 규칙이 없다. 저장된 규칙은 지금 앞에 있는 프로그램(\(app))의 것만 찾는다. 여기에 저장된 것: " + (all.isEmpty ? "없음. 다른 프로그램의 규칙이면 그 프로그램을 앞에 둔 뒤에 부른다" : all.keys.sorted().joined(separator: ", ")))
+            }
+            try await ready()
+            let v = reflexView(display), o = display.bounds.origin
+            func nums(_ a: Any?) -> [CGFloat] { (a as? [NSNumber] ?? []).map { CGFloat($0.doubleValue) } }
+            rules = []
+            keyNames = []
+            for s in specs {
+                let g = nums(s["region"])
+                guard g.count == 4 else { continue }
+                var rule = Reflex.Rule(area: CGRect(x: v.minX + g[0] * v.width, y: v.minY + g[1] * v.height, width: g[2] * v.width, height: g[3] * v.height))
+                let d = nums(s["drift"])
+                if d.count == 4 { rule.drift = CGRect(x: d[0] * v.width, y: d[1] * v.height, width: d[2] * v.width, height: d[3] * v.height) }
+                switch s["when"] as? String ?? "object" {
+                case "change": rule.mode = .change
+                case "color":
+                    rule.mode = .color
+                    if let hex = s["color"] as? String, let c = UInt32(hex.dropFirst(), radix: 16) { rule.color = (UInt8(c & 0xFF), UInt8((c >> 8) & 0xFF), UInt8((c >> 16) & 0xFF)) }
+                default: rule.mode = .object
+                }
+                rule.tolerance = (s["tolerance"] as? NSNumber)?.intValue ?? 90
+                rule.percent = (s["percent"] as? NSNumber)?.doubleValue ?? 4
+                rule.delay = ((s["delay_ms"] as? NSNumber)?.doubleValue ?? 0) / 1000
+                rule.cooldown = ((s["cooldown_ms"] as? NSNumber)?.doubleValue ?? 250) / 1000
+                rule.hold = ((s["hold_ms"] as? NSNumber)?.doubleValue ?? 0) / 1000
+                rule.window = ((s["within_ms"] as? NSNumber)?.doubleValue ?? 0) / 1000
+                let keys = s["key"] as? String ?? ""
+                let c = nums(s["click"])
+                if !keys.isEmpty { (rule.key, rule.flags) = try Hands.keyCode(Hands.parse(keys)) }
+                else if c.count == 2 { rule.click = CGPoint(x: o.x + v.minX + c[0] * v.width, y: o.y + v.minY + c[1] * v.height) }
+                else { rule.aim = s["click_found"] as? Bool == true }
+                rules.append(rule)
+                keyNames.append(keys)
+            }
         }
         let seconds = min(max(Double(number(args["seconds"]) ?? 30), 1), 300)
         let keep = raw["keep"] as? Bool ?? false
@@ -672,17 +815,14 @@ final class Operator {
             before = "앞서 돌려 둔 규칙은 이미 멈춰 있었다. 까닭: \(why)\n"
             await stopReflex(why)
         }
-        if rules.isEmpty {
-            guard let r = running else { throw Failure(before + "규칙이 없다. 돌아가고 있는 규칙도 없으니 rules 를 준다.") }
+        if rules.isEmpty, let r = running {
             r.again()
         } else {
+            // 규칙이 하나도 없으면 누르지 않고 지켜보기만 한다. 흘러가는 것을 기록 그림으로 받는다.
             try await ready()
             let bounds = CGRect(origin: .zero, size: display.bounds.size)
-            // 기록에 남길 범위: 앞 창. 규칙의 자리는 모두 그 안에 들어야 한다.
-            var view = CGRect.null
-            if let z = zoom { view = CGRect(x: z.origin.x * k, y: z.origin.y * k, width: z.size.width / z.scale * k, height: z.size.height / z.scale * k) }
-            else if let w = frontWindow()?.frame, Display.holding(w) == display { view = w.offsetBy(dx: -display.bounds.minX, dy: -display.bounds.minY) }
-            if view.isNull { view = bounds }
+            // 규칙의 자리는 모두 기록 범위 안에 들어야 한다.
+            var view = reflexView(display)
             for r in rules { view = view.union(r.area) }
             if let s = still { view = view.union(s.area) }
             view = view.intersection(bounds).integral
@@ -695,14 +835,41 @@ final class Operator {
                 try await r.start()
                 running = r
             }
+            // 다시 쓸 수 있게 창 안의 비율로 적어 둔다.
+            let o = display.bounds.origin
+            func hex(_ c: (UInt8, UInt8, UInt8)) -> String { String(format: "#%02X%02X%02X", c.2, c.1, c.0) }
+            reflexSaved = loaded != nil
+            reflexSpec = rules.enumerated().map { i, r in
+                var s: [String: Any] = [
+                    "region": [(r.area.minX - view.minX) / view.width, (r.area.minY - view.minY) / view.height, r.area.width / view.width, r.area.height / view.height],
+                    "when": r.mode == .color ? "color" : r.mode == .change ? "change" : "object",
+                    "tolerance": r.tolerance, "percent": r.percent, "delay_ms": r.delay * 1000, "cooldown_ms": r.cooldown * 1000, "hold_ms": r.hold * 1000, "within_ms": r.window * 1000,
+                ]
+                if r.drift != .zero { s["drift"] = [r.drift.minX / view.width, r.drift.minY / view.height, r.drift.width / view.width, r.drift.height / view.height] }
+                if r.mode == .color { s["color"] = hex(r.color) }
+                if let name = keyNames[safe: i], !name.isEmpty { s["key"] = name }
+                if r.aim { s["click_found"] = true }
+                if let p = r.click { s["click"] = [(p.x - o.x - view.minX) / view.width, (p.y - o.y - view.minY) / view.height] }
+                return s
+            }
         }
+        // 지금 돌아가는 규칙에 이름을 붙여 저장한다.
+        var savedNote = try saveReflex(raw)
+        // 이 프로그램에 저장해 둔 규칙이 있는데 새로 만들어 돌리고 있으면, 있다는 사실을 알린다.
+        if loaded == nil, !rawRules.isEmpty, !reflexSaved, savedNote.isEmpty {
+            let all = savedReflexes(front?.localizedName ?? "")
+            if !all.isEmpty {
+                savedNote = "\n이 프로그램에 저장해 둔 규칙이 있다(load 로 부른다): " + all.sorted { $0.key < $1.key }.map { "'\($0.key)'" + (($0.value["about"] as? String).map { $0.isEmpty ? "" : " — \($0)" } ?? "") }.joined(separator: " / ")
+            }
+        }
+        if let name = loaded { savedNote += "\n저장해 둔 '\(name)' 의 규칙 \(rules.count)개를 불러와 돌리고 있다." }
         guard let reflex = running else { throw Failure("규칙을 돌리지 못했다.") }
         let started = Date()
         reflexFacts = (front?.processIdentifier, voiceCount, started)
         let mine = frontWindow()?.id
         let voice = voiceCount
         if let keys = args["start_key"] as? String, !keys.isEmpty { try await hands.press(Hands.parse(keys)) }
-        onStep("빠르게 지켜보며 누르는 중")
+        onStep(rules.isEmpty && loaded == nil ? "지켜보는 중" : "빠르게 지켜보며 누르는 중")
         reflexWatch?.cancel()
         reflexWatch = nil
         while reflex.ended == nil, Date().timeIntervalSince(started) < seconds {
@@ -742,7 +909,7 @@ final class Operator {
         let o = try await observe(display)
         let ended = reflex.ended.map { "\n끝난 까닭: \($0)" } ?? ""
         let note = film == nil ? "" : "\n둘째 그림은 그동안의 기록이다. 시간 차례로 놓았고, 노란 네모는 그때 움직인 규칙의 자리다. 첫째 그림이 지금 화면이다."
-        return Report(text: before + text + (text.contains("끝난 까닭") ? "" : ended) + fact + note + "\n\n" + o.text, image: o.image, film: film)
+        return Report(text: before + text + (text.contains("끝난 까닭") ? "" : ended) + savedNote + fact + note + "\n\n" + o.text, image: o.image, film: film)
     }
 
     func act(_ args: [String: Any]) async throws -> Report {
@@ -897,6 +1064,7 @@ final class Operator {
             let (type, code, flags) = (e.type, e.type == .keyDown ? e.keyCode : 0, e.modifierFlags)
             MainActor.assumeIsolated { self?.witnessed(type, at: at, code: code, flags: flags) }
         }
+        await showStart()
         return Report(text: "지켜보기 시작. 사용자가 다 했다고 할 때까지 조작하지 않는다. 지금은 짧게만 답하고 마친다.")
     }
 
@@ -913,12 +1081,16 @@ final class Operator {
         flushTyped(w)
         await w.result?.value
         witness = nil
+        let shown = await showStop()
         let o = try await observe()
         var text = "[사용자가 직접 한 것. 앱이 본 사실만 적었다. 좌표는 화면 그림 기준이다]\n" + w.lines.joined(separator: "\n")
         text += "\n\n글로 입력한 내용은 기록하지 않았다. 화면에 남은 결과로 읽는다."
         if !w.crops.isEmpty { text += "\n붙인 그림은 이름을 알 수 없던 자리를 눌렀을 때 그 둘레를 찍은 것이다. 번호는 기록의 '그림 #' 과 같고, 누른 자리는 가운데 동그라미다." }
         text += "\n\n[지금 화면]\n" + o.text
-        return Report(text: text, image: Self.sheet(w.crops) ?? o.image)
+        if let s = shown {
+            text += "\n\n[누른 때와 그 순간의 화면] 시각은 지켜보기 시작부터의 초다. 붙인 기록 그림에 사용자가 누른 순간의 화면이 시간 차례로 있다. 무엇이 어디에 보일 때 눌렀는지를 거기서 읽는다.\n" + s.text
+        }
+        return Report(text: text, image: Self.sheet(w.crops) ?? o.image, film: shown?.film)
     }
 
     private func note(_ w: Witness, _ s: String) {

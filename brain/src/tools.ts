@@ -153,7 +153,7 @@ export const makeMacServer = () => createSdkMcpServer({
     ),
     tool(
       'reflex',
-      '보고 누르기에는 너무 빠른 일에 쓴다. 당신이 한 번 보고 한 번 누르는 데는 몇 초가 걸린다. 1초 안에 반응해야 하는 일(움직이는 것을 피하거나 맞추기, 때를 맞춰 누르기)은 규칙을 정해 앱에 맡긴다. 앱이 정해 둔 자리를 초당 수십 번 지켜보다가 변화가 보이는 순간 키나 클릭을 보낸다. seconds 가 지나면 무슨 일이 있었는지가 돌아온다: 규칙마다 움직인 때, 지금 화면, 그리고 그동안의 화면을 시간 차례로 모은 기록 그림. 기록 그림에서 규칙이 무엇을 보고 움직였는지, 놓친 것은 무엇인지, 누른 뒤 어떻게 됐는지를 읽고 규칙을 고친다. keep 을 켜면 결과가 돌아온 뒤에도 규칙이 계속 돌아서, 하던 것을 세우지 않고 고쳐 나갈 수 있다. 다시 부르면 돌아가는 채로 규칙만 바뀐다. rules 없이 부르면 규칙은 그대로 두고 다음 seconds 동안의 기록을 받는다.',
+      '보고 누르기에는 너무 빠른 일에 쓴다. 당신이 한 번 보고 한 번 누르는 데는 몇 초가 걸린다. 1초 안에 반응해야 하는 일(움직이는 것을 피하거나 맞추기, 때를 맞춰 누르기)은 규칙을 정해 앱에 맡긴다. 앱이 정해 둔 자리를 초당 수십 번 지켜보다가 변화가 보이는 순간 키나 클릭을 보낸다. seconds 가 지나면 무슨 일이 있었는지가 돌아온다: 규칙마다 움직인 때, 지금 화면, 그리고 그동안의 화면을 시간 차례로 모은 기록 그림. 기록 그림에서 규칙이 무엇을 보고 움직였는지, 놓친 것은 무엇인지, 누른 뒤 어떻게 됐는지를 읽고 규칙을 고친다. keep 을 켜면 결과가 돌아온 뒤에도 규칙이 계속 돌아서, 하던 것을 세우지 않고 고쳐 나갈 수 있다. 다시 부르면 돌아가는 채로 규칙만 바뀐다. rules 없이 부르면 규칙은 그대로 두고 다음 seconds 동안의 기록을 받는다. 돌아가는 규칙이 없을 때 rules 없이 부르면 아무것도 누르지 않고 지켜보기만 한다: 흘러가는 화면(직접 하는 일의 화면, 다른 사람이 해 보이는 영상)이 기록 그림으로 온다.',
       {
         rules: z.array(z.object({
           region: z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() }).describe('지켜볼 자리. 마지막으로 받은 화면 그림의 픽셀 기준. 기록 그림의 좌표가 아니다'),
@@ -166,13 +166,17 @@ export const makeMacServer = () => createSdkMcpServer({
           percent: z.number().min(0.5).max(90).default(4).describe('그 자리의 몇 %가 그래야 하는지'),
           key: z.string().optional().describe('누를 키. 예: space, up, cmd+z. key 도 click 도 없으면 누르지 않고 지켜보기만 하는 규칙이다. 달라진 때와 그 직전의 화면 두 장이 기록에 남는다. 결과를 알려 주는 표시(남은 양을 나타내는 막대, 점수, 경고)에 걸어 두면 무엇이 잘못됐는지 세우지 않고 알 수 있다. 누르는 규칙을 처음 걸 때 함께 건다. 이것이 없으면 규칙이 맞았는지 틀렸는지를 알 길이 없다'),
           click: z.object({ x: z.number(), y: z.number() }).optional().describe('누를 자리. key 대신'),
+          click_found: z.boolean().optional().describe('key 나 click 대신: 찾은 것이 있는 바로 그 자리를 누른다. 어디에 나타날지 모르는 것을 누를 때 쓴다. region 은 그것이 나타날 수 있는 범위 전체로 잡고, 다른 것이 섞이지 않게 when 을 color 로 해서 그것만의 색을 준다'),
           hold_ms: z.number().min(0).max(5000).default(0).describe('키를 누르고 있을 시간. 0이면 눌렀다 바로 뗀다. 누르고 있는 동안 조건이 다시 맞으면 그만큼 더 누르고 있는다'),
           delay_ms: z.number().min(0).max(2000).default(0).describe('보인 뒤 얼마 있다가 누를지'),
           cooldown_ms: z.number().min(30).max(5000).default(250).describe('한 번 움직인 뒤 이 규칙이 다시 움직일 수 있을 때까지'),
         })).max(6).optional(),
         seconds: z.number().min(1).max(300).default(30).describe('얼마 뒤에 결과를 받을지. 기록 그림은 길이와 상관없이 열두 칸까지라, 길게 잡을수록 성기게 보인다. 규칙을 고치는 동안에는 10~20초로 잡고, 규칙이 맞는 것을 본 뒤에 늘린다'),
         keep: z.boolean().optional().describe('결과가 돌아온 뒤에도 규칙을 계속 돌린다. 사용자가 말하거나 직접 손을 대거나, 앞쪽 앱이 바뀌거나, 당신이 45초 동안 다시 부르지 않으면 멈춘다'),
-        stop: z.boolean().optional().describe('돌려 둔 규칙을 멈춘다. 다른 인자는 필요 없다'),
+        stop: z.boolean().optional().describe('돌려 둔 규칙을 멈춘다. save 를 함께 주면 멈추기 전에 저장한다'),
+        save: z.string().min(1).max(40).optional().describe('지금 돌아가는 규칙에 이름을 붙여 이 프로그램의 것으로 저장한다. 자리는 창 안의 비율로 저장돼서 창의 크기나 위치가 달라져도 맞는다. 수치로 통한 것을 확인한 규칙을 저장한다. 같은 이름이면 덮어쓴다'),
+        about: z.string().max(300).optional().describe('save 와 함께: 이 규칙이 어떤 상황의 것이고 얼마나 통했는지를 한국어로. 다음에 고를 때 읽는다'),
+        load: z.string().min(1).max(40).optional().describe('저장해 둔 규칙을 이름으로 불러와 돌린다. [저장해 둔 빠른 규칙]에 있는 이름을 쓴다. rules 는 주지 않는다'),
         start_key: z.string().optional().describe('지켜보기 시작하면서 한 번 누를 키. 시작 키가 따로 있을 때'),
         stop_still: z.object({
           region: z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() }),
@@ -298,7 +302,7 @@ export const makeMacServer = () => createSdkMcpServer({
     ),
     tool(
       'watch_me',
-      '사용자가 직접 해 보이는 것을 지켜본다. 사용자가 "내가 하는 거 봐", "보여 줄게"처럼 해 보이겠다고 하면 on 으로 부르고, 다 했다고 하면 off 로 부른다. off 로 부르면 그동안 사용자가 누른 것과 화면이 바뀐 것의 기록이 돌아온다. 지켜보는 동안에는 조작할 수 없다.',
+      '사용자가 직접 해 보이는 것을 지켜본다. 사용자가 "내가 하는 거 봐", "보여 줄게"처럼 해 보이겠다고 하면 on 으로 부르고, 다 했다고 하면 off 로 부른다. off 로 부르면 그동안 사용자가 누른 것과 화면이 바뀐 것의 기록이 돌아온다. 빠르게 흘러가는 일을 해 보였으면 누른 키와 때, 누르고 있던 길이, 누른 순간의 화면을 모은 기록 그림도 함께 온다. 지켜보는 동안에는 조작할 수 없다.',
       { on: z.boolean() },
       (args) => forward('watch_me', args),
     ),

@@ -1,7 +1,7 @@
 import { query, type Query, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { HEED, IGNORE, SYSTEM_PROMPT } from './prompt.ts'
 import * as advisor from './advisor.ts'
-import { index } from './guides.ts'
+import { index, reflexes } from './guides.ts'
 import * as history from './history.ts'
 import * as notes from './notes.ts'
 import * as outgoing from './outgoing.ts'
@@ -426,6 +426,8 @@ function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow,
   const noted = notes.names()
   const have = noted.length ? `[노트가 있는 프로그램] ${noted.join(', ')}\n\n` : ''
   const lessons = own ? `${own}\n\n` : ''
+  const quick = reflexes(app)
+  const saved = quick ? `[저장해 둔 빠른 규칙. reflex 의 load 로 바로 돌린다]\n${quick}\n\n` : ''
   const done = asides.length ? `[앱이 바로 처리한 명령. 이미 끝났다]\n${asides.join('\n')}\n\n` : ''
   asides = []
   const todo = todos.text()
@@ -435,7 +437,7 @@ function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow,
   // 하던 일 도중의 말은 대꾸 없이 일만 이어 가면 받아들였는지 알 수 없다.
   const aside = during && !fromApp && !halted ? `\n(당신에게 한 말이 아니면 ${IGNORE}, 당신에게 한 말이면 ${HEED} 이라고 먼저 한 번 쓴다. 그러고 나서 하던 일을 잇거나 그 말대로 한다.)` : ''
   const gap = !fromApp && follow ? `\n(바로 앞에 들은 말: "${follow.before}". 그 말이 끝나고 ${follow.after.toFixed(1)}초 뒤에 이 말이 시작됐다.)` : ''
-  const body = `${carryOver}${done}${known}${have}${lessons}${plan}[지금] ${new Date().toLocaleString('sv-SE')}\n\n[${label}]\n${text}${gap}${aside}\n\n[현재 화면]\n${screen.text}`
+  const body = `${carryOver}${done}${known}${have}${lessons}${saved}${plan}[지금] ${new Date().toLocaleString('sv-SE')}\n\n[${label}]\n${text}${gap}${aside}\n\n[현재 화면]\n${screen.text}`
   carryOver = ''
   const repeat = text.startsWith(KEEP_MARK)
   if (!repeat) saids.push(fromApp ? text.split('\n')[0]!.slice(0, 360) : text)

@@ -539,6 +539,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
                 return
             }
+            // 점검 실행: 사용자가 해 보이는 것을 지켜보는 중이면 답을 했어도 끝내지 않는다.
+            if probe != nil, op.watching { return }
             probe?.finish(lastError.isEmpty ? model.reply : lastError, failed: !lastError.isEmpty)
         case .say(let text):
             guard !stopping else { return }
@@ -603,7 +605,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 do {
                     let r = on ? await self.op.watchStart() : try await self.op.watchStop()
                     if !on { self.probe?.log(String(r.text.prefix(2400))) }
-                    self.brain.result(id: id, text: r.text, image: r.image, error: r.failed, place: nil)
+                    self.brain.result(id: id, text: r.text, image: r.image, error: r.failed, place: nil, film: r.film)
                 } catch {
                     self.brain.result(id: id, text: error.localizedDescription, image: nil, error: true)
                 }
