@@ -332,7 +332,8 @@ final class StatusPanel: NSPanel {
     /// 창의 위 끝은 메뉴 막대 바로 밑에 둔다. 더 올리면 입술의 빛이 메뉴 막대에 반듯하게 잘려 네모처럼 보인다.
     static let lift: CGFloat = 3
     var wantsKey = false
-    private var atTop = true
+    /// 가운데에서 옆으로 비켜 있는 거리. 0 이면 기본 자리.
+    private var shift: CGFloat = 0
     private let model: PanelModel
     private var through: Timer?
     /// 상태 바가 있을 모니터.
@@ -396,22 +397,29 @@ final class StatusPanel: NSPanel {
 
     func place() {
         guard let s = homeScreen?.visibleFrame else { return }
-        setFrameOrigin(.init(x: s.midX - frame.width / 2, y: atTop ? s.maxY - frame.height + Self.lift : s.minY + 16 + model.solid.height - frame.height))
+        setFrameOrigin(.init(x: s.midX - frame.width / 2 + shift, y: s.maxY - frame.height + Self.lift))
     }
 
-    /// 기본 위치인 화면 상단으로 돌아간다.
+    /// 기본 위치인 화면 상단 가운데로 돌아간다.
     func home() {
-        guard !atTop else { return }
-        atTop = true
+        guard shift != 0 else { return }
+        shift = 0
         place()
     }
 
-    /// 화면 좌표(왼쪽 위 원점)의 점을 가리고 있으면 반대편으로 옮긴다.
+    /// 화면 좌표(왼쪽 위 원점)의 점을 가리고 있으면 상단에 붙은 채 옆으로 비킨다.
+    /// 아래로 내려가면 입력 칸과 Dock 을 가리고 눈이 멀리 따라가야 해서, 가린 만큼만 옆으로 민다.
     func avoid(_ p: CGPoint) {
-        guard let h = NSScreen.screens.first?.frame.height else { return }
-        let flipped = CGPoint(x: p.x, y: h - p.y)
-        guard solid.insetBy(dx: -8, dy: -8).contains(flipped) else { return }
-        atTop = p.y > display.bounds.midY
+        guard let h = NSScreen.screens.first?.frame.height, let s = homeScreen?.visibleFrame else { return }
+        let mine = solid
+        guard mine.insetBy(dx: -8, dy: -8).contains(CGPoint(x: p.x, y: h - p.y)) else { return }
+        let gap: CGFloat = 24
+        // 왼쪽으로 비키면 내용의 오른쪽 끝이, 오른쪽으로 비키면 왼쪽 끝이 그 점에서 gap 만큼 떨어진다.
+        let left = shift - (mine.maxX - (p.x - gap)), right = shift + ((p.x + gap) - mine.minX)
+        let room = (s.width - mine.width) / 2 - 8
+        let fits = [left, right].filter { abs($0) <= room }
+        // 가운데에서 덜 벗어나는 쪽으로 간다. 화면이 좁아 둘 다 안 되면 더 멀리 갈 수 있는 쪽 끝에 붙는다.
+        shift = fits.min { abs($0) < abs($1) } ?? (p.x > s.midX ? -room : room)
         place()
     }
 }

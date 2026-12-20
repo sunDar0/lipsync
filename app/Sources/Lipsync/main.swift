@@ -323,6 +323,30 @@ if let path = value("--transcribe") {
                 try? await Task.sleep(for: .seconds(0.03))
             }
         }
+        // --avoid: 가리고 있는 점을 주면 옆으로 비키는지, 끝나면 가운데로 돌아오는지 본다.
+        if CommandLine.arguments.contains("--avoid") {
+            m.task = "크롬에서 주소 표시줄을 눌러 사이트를 여는 중"
+            try? await Task.sleep(for: .seconds(1))
+            let screenH = NSScreen.screens.first?.frame.height ?? 0
+            func say(_ name: String) { let s = panel.solid; print("\(name): 내용 x \(Int(s.minX))~\(Int(s.maxX)), 위 끝 \(Int(screenH - s.maxY))") }
+            say("처음")
+            let s0 = panel.solid
+            for (name, x) in [("왼쪽 끝 근처를 누름", s0.minX + 10), ("가운데 조금 오른쪽을 누름", s0.midX + 5), ("오른쪽 끝 근처를 누름", s0.maxX - 10)] {
+                panel.home()
+                let p = CGPoint(x: x, y: screenH - s0.midY)
+                panel.avoid(p)
+                let s = panel.solid
+                say("\(name)(x \(Int(x)))")
+                print("  가리나: \(s.insetBy(dx: -8, dy: -8).contains(CGPoint(x: p.x, y: screenH - p.y)) ? "가림" : "안 가림")")
+            }
+            if let out = CommandLine.arguments.last, out.hasSuffix(".jpg") {
+                try? await Task.sleep(for: .seconds(0.5))
+                let t = Process(); t.executableURL = URL(filePath: "/usr/sbin/screencapture"); t.arguments = ["-x", "-t", "jpg", out]; try? t.run(); t.waitUntilExit()
+            }
+            panel.avoid(CGPoint(x: 5, y: 500)); say("가리지 않는 곳을 누름")
+            panel.home(); say("일이 끝남")
+            exit(0)
+        }
         // 윗입술, 아랫입술, 입술 바로 아래 빈 곳을 실제로 눌러 듣기 단추가 눌리는지 본다.
         if CommandLine.arguments.contains("--press") {
             let was = CGEvent(source: nil)?.location ?? .zero
