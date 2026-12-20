@@ -104,6 +104,8 @@ const KEEP_MARK = '[앱 알림] 계속하는 일의 다음 차례다.'
 const NUDGE_MARK = '[앱 알림] 끝났다고 표시되지 않은 할 일이 있다.'
 /** 사용자가 정지 단추나 Esc 두 번으로 전부 멈췄다. 사용자가 다시 시킬 때까지 스스로 이어 가지 않는다. */
 let stopped = false
+/** 계속하는 일에서 아무것도 하지 않고 끝난 차례가 몇 번 이어졌는지. */
+let idleTurns = 0
 const keepText = (t: todos.Todo, more: string) =>
   `${KEEP_MARK}${more}\n${todos.text([t])}\n${work.planText() && work.planText() + '\n'}계획의 '지금 할 것' 맨 위부터 한다. 차례는 '지금 할 것'을 다 했거나 남은 것이 모두 기다려야 하는 것일 때 끝난다. 그때 새로 알게 된 것을 learn 으로 적고 keep 으로 진행을 적은 뒤 마친다. 크게 달라진 것이 없으면 (무시) 만 답한다.`
 function afterTurn(answer: string) {
@@ -142,7 +144,10 @@ function afterTurn(answer: string) {
     }
     // 물어봤어도 사용자가 자리를 비웠을 수 있다. 기다려 보고 안전한 쪽으로 이어 간다.
     const asked = /\?\s*$/.test(answer)
-    send({ t: 'continue', text: keepText(goal, asked ? ' 물어본 것에 대답이 없으니 돈이 들지 않고 되돌릴 수 있는 쪽으로 한다.' : ''), after: asked ? 60 : (goal.wait ?? 3) })
+    // 아무것도 하지 않고 끝난 차례가 이어지면 다음 차례를 점점 늦춘다. 할 것이 없는데 몇 초마다 다시 부르면 헛돈다.
+    idleTurns = !work.acted() && !answer.replaceAll(IGNORE, '').trim() ? idleTurns + 1 : 0
+    const rest = idleTurns ? Math.min(300, 15 * 2 ** (idleTurns - 1)) : 0
+    send({ t: 'continue', text: keepText(goal, asked ? ' 물어본 것에 대답이 없으니 돈이 들지 않고 되돌릴 수 있는 쪽으로 한다.' : ''), after: asked ? 60 : Math.max(goal.wait ?? 3, rest) })
     return
   }
   // 사용자에게 물어본 것이면 대답을 기다린다.
@@ -397,6 +402,7 @@ function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow,
   // 멈추기 전에 예약해 둔 "이어서 하기"가 뒤늦게 오면 버린다. 사용자가 직접 시킨 말이 오면 멈춤은 풀린다.
   if (fromApp && stopped && (text.startsWith(KEEP_MARK) || text.startsWith(NUDGE_MARK))) return
   if (!fromApp) stopped = false
+  if (!fromApp) idleTurns = 0
   if (halted && unanswered > 0 && !halting) {
     halting = true
     session.interrupt().catch((e) => console.error('중단 실패:', e))
