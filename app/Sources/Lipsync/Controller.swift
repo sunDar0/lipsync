@@ -484,6 +484,16 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let probe else { return }
             probe.log("두뇌 준비됨")
             if let audio = probe.audio { play(audio, probe) } else { utterance(probe.text) }
+            // 점검: 일하는 도중에 말을 더 넣는다. "초|말;초|말" 꼴.
+            for part in (ProcessInfo.processInfo.environment["LIPSYNC_PROBE_THEN"] ?? "").split(separator: ";") {
+                let pair = part.split(separator: "|", maxSplits: 1).map(String.init)
+                guard pair.count == 2, let at = Double(pair[0]) else { continue }
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(at))
+                    self?.probe?.log("도중에 넣는 말: \(pair[1])")
+                    self?.utterance(pair[1])
+                }
+            }
         case .busy: setBusy(true, clearsReply: !appAsked)
         case .halted: stopping = false
         case .judged(let ok, let text):
@@ -548,7 +558,13 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             proceeding = Task {
                 try? await Task.sleep(for: .seconds(after))
                 // 사용자가 맥을 쓰는 중이면 화면을 빼앗지 않고 손을 뗄 때까지 기다린다.
-                while !Task.isCancelled, keeping, op.hands.userIdle < 5 { try? await Task.sleep(for: .milliseconds(500)) }
+                // 기다리는 동안에는 그렇다고 알약에 적는다. 적지 않으면 멈춘 것처럼 보인다.
+                var waited = false
+                while !Task.isCancelled, keeping, op.hands.userIdle < 5 {
+                    if !waited, !busy { waited = true; model.step = PanelModel.yielding }
+                    try? await Task.sleep(for: .milliseconds(500))
+                }
+                if waited, model.step == PanelModel.yielding { model.step = "" }
                 // 그사이 새 명령이 시작됐으면, 그 일이 끝날 때 다시 이어서 하게 된다.
                 if !Task.isCancelled, !busy, answer == nil { askClaude(text, fromApp: true) }
             }

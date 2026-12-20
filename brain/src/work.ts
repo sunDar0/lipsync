@@ -140,7 +140,8 @@ function facts(answer?: string): string {
   const note = notes.read(app)
   return [
     `지금: ${new Date().toLocaleString('sv-SE')}`,
-    `사용자의 말: ${said || '(없음)'}`,
+    keeping && `사용자가 처음 시킨 일(이 일의 목표다. 도중에 들어온 말은 이것을 바꾸라고 할 때만 바꾼다): ${keeping.what}`,
+    `${keeping ? '가장 최근에 들어온 말' : '사용자의 말'}: ${said || '(없음)'}`,
     list && `할 일 목록:\n${list}`,
     keeping && `계속하는 일은 차례로 나누어 한다. 비서가 이번 차례를 마치면 앱이 ${keeping.wait ?? 3}초 뒤에 다음 차례를 저절로 시킨다. 차례를 마치는 것은 그만두는 것이 아니다.`,
     `앞에 있는 프로그램: ${app || '모름'}`,

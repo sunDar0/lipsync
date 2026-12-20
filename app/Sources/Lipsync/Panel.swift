@@ -96,7 +96,7 @@ struct PanelView: View {
         switch model.mode {
         case .off: paused ? "멈춰 둔 일이 있어요" : nil
         // 듣기만 하고 있을 때는 알약을 감춘다. 입술의 색으로 켜져 있음을 안다.
-        case .listening: live ?? model.todos.first { $0.state == "keep" }?.what ?? (paused ? "멈춰 둔 일이 있어요" : nil)
+        case .listening: live ?? (model.waiting ? model.step : nil) ?? model.todos.first { $0.state == "keep" }?.what ?? (paused ? "멈춰 둔 일이 있어요" : nil)
         case .speaking: status
         // 기다리는 중이라는 것은 잠깐 보였다 사라지지 않고 기다리는 내내 보인다.
         case .working: live ?? (model.waiting ? model.step : nil) ?? passing ?? model.todos.first { $0.state == "now" }?.what ?? (model.task.isEmpty ? status : model.task)
@@ -105,7 +105,7 @@ struct PanelView: View {
     /// 알약의 색조. 글을 읽지 않고도 누구의 말인지, 비서가 멈춰 있는지 알 수 있게 한다.
     private var tone: PillTone {
         if live != nil, model.mode == .listening || model.mode == .working { return .heard }
-        if model.mode == .working ? model.waiting : paused && !keeping { return .held }
+        if model.waiting || (model.mode != .working && paused && !keeping) { return .held }
         // 손을 움직이고 있지 않을 때는 물러나 보이게 한다: 계속하는 일의 쉬는 틈, 그리고 일하는 중에 새 단계 없이 시킨 일만 떠 있을 때.
         if model.mode == .listening && keeping { return .idle }
         if model.mode == .working && passing == nil { return .idle }

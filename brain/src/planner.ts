@@ -115,6 +115,10 @@ const makeDesk = (app: () => string, keep: () => boolean) => createSdkMcpServer(
       },
       async ({ quiet, done, now, later, word, again_sec }) => {
         if (passEpoch !== epoch) return { content: [{ type: 'text' as const, text: '그 사이 일이 바뀌었다. 적지 않았다.' }] }
+        // 계속하는 일은 도중에 들어온 짧은 말 때문에 계획을 그만두지 않는다. 그만두면 처음 목표가 계획 없이 돈다.
+        if (quiet === true && keep()) {
+          return { content: [{ type: 'text' as const, text: '계속하는 일이라 계획을 그만둘 수 없다. 도중에 들어온 말은 계획에 반영하고, 사용자가 처음 시킨 목표를 위한 계획을 이어서 plan 으로 적는다.' }], isError: true }
+        }
         journal = { done, now, later, word: word ?? '', quiet: quiet === true, again: again_sec ?? 30 }
         changed = true
         console.error(`계획 담당: ${journal.quiet ? '계획할 것 없음' : `지금 ${now.length}가지, 다음 ${later.length}가지, ${journal.again}초 뒤 다시${word ? `, 말: ${word}` : ''}\n${list(now)}`}`)

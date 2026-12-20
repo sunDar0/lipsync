@@ -142,7 +142,7 @@ export function forPlace(p: Pick<Place, 'app' | 'window' | 'document'>): string 
   // 처음 보는 프로그램이면 한 번만 알려 준다.
   const isNew = name && !web.length && !notes.some((n) => key(n.app) === name) && !shown.has(name)
   if (isNew) shown.set(name, '')
-  const hint = isNew ? `['${p.app}' 노트가 아직 없다. 여기서 배운 것이 없는 프로그램이다]` : ''
+  const hint = isNew ? `['${p.app}' 노트가 아직 없다. 여기서 배운 것이 없는 프로그램이다. 화면만 보고 아는 것과 밖에서 조사해 아는 것은 다르다]` : ''
   return [hint, ...notes.flatMap((n) => {
     const k = key(n.app)
     if (k !== key(p.app) && !(k.length >= 3 && web.some((w) => w.includes(k)))) return []
