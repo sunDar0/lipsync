@@ -17,6 +17,7 @@ const step = z.object({
   to_x: z.number().optional().describe('drag 끝점'),
   to_y: z.number().optional(),
   button: z.enum(['left', 'right']).optional(),
+  moving: z.boolean().optional().describe('click: 화면에서 떠다니거나 움직이는 것을 누를 때 켠다. x, y 에는 방금 받은 그림에서 그것의 한가운데를 적는다. 앱이 누르는 순간에 화면을 다시 찍어 그 모습이 지금 있는 자리를 찾아 누른다. 못 찾으면 누르지 않고 알려 준다'),
   count: z.number().int().min(1).max(3).optional().describe('click 횟수. 두 번 누르기는 2'),
   text: z.string().optional().describe('type: 입력할 글. 줄바꿈과 탭은 실제 키로 눌린다. point: 그 자리 옆에 띄울 짧은 안내'),
   keys: z.string().optional().describe('key: cmd+shift+t, return, esc, down 같은 조합'),

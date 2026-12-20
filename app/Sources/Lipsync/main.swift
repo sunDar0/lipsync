@@ -104,6 +104,27 @@ if let path = value("--transcribe") {
         exit(0)
     }
     app.run()
+} else if arguments.first == "--follow-check", arguments.count >= 7 {
+    // 움직이는 것 찾기 점검. 그림 a 의 (sx, sy) 둘레를 그림 b 의 (tx, ty) 에 옮겨 붙인 뒤, a 에서 본 것을 b 에서 찾는다.
+    // tx 가 음수면 붙이지 않는다(사라진 경우).
+    func load(_ path: String) -> CGImage? { NSImage(contentsOfFile: path)?.cgImage(forProposedRect: nil, context: nil, hints: nil) }
+    let n = arguments[3...6].compactMap { Double($0) }.map { CGFloat($0) }
+    guard let a = load(arguments[1]), let b = load(arguments[2]), n.count == 4 else { print("그림을 읽지 못함"); exit(1) }
+    var target = b
+    if n[2] >= 0, let sprite = a.cropping(to: CGRect(x: n[0] - 22, y: n[1] - 22, width: 44, height: 44)),
+       let c = CGContext(data: nil, width: b.width, height: b.height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+        c.draw(b, in: CGRect(x: 0, y: 0, width: b.width, height: b.height))
+        c.draw(sprite, in: CGRect(x: n[2] - 22, y: CGFloat(b.height) - n[3] - 22, width: 44, height: 44))
+        target = c.makeImage() ?? b
+    }
+    let began = Date()
+    let hit = Lens.follow(a, target, from: CGPoint(x: n[0], y: n[1]), within: CGRect(x: 0, y: 0, width: b.width, height: b.height))
+    let took = Date().timeIntervalSince(began) * 1000
+    if let hit {
+        let ok = Lens.trusts(hit)
+        print(String(format: "찾은 자리 (%.0f, %.0f) 다름 %.1f 다른 곳 평균 %.1f 무늬 %.1f %@ %.0fms", hit.point.x, hit.point.y, hit.off, hit.rest, hit.detail, ok ? "누름" : "누르지 않음", took))
+    } else { print("찾지 못함") }
+    exit(0)
 } else if arguments.first == "--takeover" {
     // 비서가 일하는 중에 사용자가 마우스를 가져가면 얼마나 기다리는지 잰다. 계산기 창의 숫자 표시 자리를 되풀이해 누른다.
     // 뒤에 move(옮기기만) · click(누르기) · reflex(빠른 반복 중에 옮기기) 를 준다. 기다릴 시간은 LIPSYNC_AWAY_SEC.

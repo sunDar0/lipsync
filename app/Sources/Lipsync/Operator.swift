@@ -62,6 +62,8 @@ final class Operator {
     /// 모델에 보낸 그림이 모니터 전체가 아니라 앞 창만 크게 본 것일 때, 그 창의 자리(모니터 그림의 픽셀)와 확대 배율.
     /// 모델이 주고받는 좌표는 보낸 그림 기준이고, 안에서는 모두 모니터 그림 기준으로 다룬다.
     private var zoom: (origin: CGPoint, scale: CGFloat, size: CGSize)?
+    /// 그때 모델에 보낸 크게 본 그림. 움직이는 것을 다시 찾을 때 견준다.
+    private var near: CGImage?
 
     /// 모델이 보낸 좌표를 모니터 그림 기준으로 바꾼다. drift 는 움직임의 크기라 자리는 옮기지 않는다.
     private func plain(_ v: Any, key: String = "") -> Any {
@@ -456,6 +458,7 @@ final class Operator {
         }
         // 글자와 단추 정보가 없는 창은 그림이 전부다. 그 창이 모니터의 일부만 차지하면 창만 잘라 크게 보낸다.
         zoom = nil
+        near = nil
         var image = s.image
         // 같은 앱의 더 큰 창이 뒤에 있으면 앞 창은 그 위에 뜬 작은 창이다. 그것만 잘라 보내면 본래 창을 못 본다.
         let over = active.map { a in all.contains { $0.pid == a.pid && $0.id != a.id && $0.frame.width * $0.frame.height > a.frame.width * a.frame.height } } ?? false
@@ -465,6 +468,7 @@ final class Operator {
             if seen.width * seen.height < d.width * d.height * 0.5, area.width > 40, area.height > 40,
                let near = try? await eyes.shot(display, region: area), CGFloat(near.image.width) > area.width * 1.2 {
                 image = near.image
+                self.near = near.image
                 zoom = (area.origin, CGFloat(near.image.width) / area.width, CGSize(width: near.image.width, height: near.image.height))
             }
         }
@@ -1097,9 +1101,42 @@ final class Operator {
             return (p, item.name)
         }
         guard let x = number(s["x"]), let y = number(s["y"]) else { throw Failure("target 이나 x, y 가 필요합니다.") }
-        let p = try screenPoint(x, y)
+        var p = try screenPoint(x, y)
+        // 움직이는 것은 모델이 본 자리에 이미 없다. 본 모습을 지금 화면에서 다시 찾아 그 자리를 누른다.
+        let moving = s["moving"] as? Bool == true
+        if moving, let shot {
+            let lost = Failure("움직이던 것을 지금 화면에서 찾지 못했다. 사라졌거나 모습이 달라졌을 수 있다. 새 화면을 보고 다시 정한다.")
+            if let z = zoom, let seen = near {
+                // 앞 창만 크게 본 그림이 있으면 그것으로 견준다. 작은 것도 무늬가 살아 있어 잘 찾는다.
+                let area = CGRect(origin: z.origin, size: CGSize(width: z.size.width / z.scale, height: z.size.height / z.scale))
+                let now = try await eyes.shot(shot.display, region: area)
+                let from = CGPoint(x: (x - z.origin.x) * z.scale, y: (y - z.origin.y) * z.scale)
+                let found = now.image.width == seen.width
+                    ? Lens.follow(seen, now.image, from: from, within: CGRect(x: 0, y: 0, width: seen.width, height: seen.height), half: 24) : nil
+                // 점검할 때는 견준 두 그림과 결과를 남겨, 기준을 그림으로 다시 따져 볼 수 있게 한다.
+                if let dir = ProcessInfo.processInfo.environment["LIPSYNC_FOLLOW_DUMP"] {
+                    let stamp = Int(Date().timeIntervalSince1970 * 10) % 1_000_000
+                    for (name, image) in [("seen", seen), ("now", now.image)] {
+                        if let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) {
+                            try? data.write(to: URL(filePath: dir).appending(path: "\(stamp)-\(name).png"))
+                        }
+                    }
+                    NSLog("움직이는 것 찾기 %d: 본 자리 (%.0f, %.0f) → %@", stamp, from.x, from.y,
+                          found.map { String(format: "(%.0f, %.0f) 다름 %.1f 다른 곳 %.1f 무늬 %.1f %@", $0.point.x, $0.point.y, $0.off, $0.rest, $0.detail, Lens.trusts($0) ? "누름" : "누르지 않음") } ?? "견주지 못함")
+                }
+                guard let hit = found, Lens.trusts(hit) else { throw lost }
+                p = try screenPoint(z.origin.x + hit.point.x / z.scale, z.origin.y + hit.point.y / z.scale)
+            } else {
+                let d = shot.display.bounds, k = shot.display.pointsPerPixel
+                let frame = (frontWindow()?.frame ?? d).intersection(d)
+                let within = CGRect(x: (frame.minX - d.minX) / k, y: (frame.minY - d.minY) / k, width: frame.width / k, height: frame.height / k)
+                let now = try await eyes.shot(shot.display)
+                guard let hit = Lens.follow(shot.image, now.image, from: CGPoint(x: x, y: y), within: within), Lens.trusts(hit) else { throw lost }
+                p = try screenPoint(hit.point.x, hit.point.y)
+            }
+        }
         if veiled(at: p) { throw Failure("그 자리는 사용자가 보지 말라고 가려 둔 창이다. 누르지 않는다.") }
-        if strict, let shot {
+        if strict, !moving, let shot {
             let now = try await eyes.shot(shot.display)
             let spot = CGPoint(x: x, y: y)
             let still: Bool

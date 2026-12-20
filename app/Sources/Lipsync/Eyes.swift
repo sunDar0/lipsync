@@ -276,6 +276,61 @@ final class Lens: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
         return zip(x, y).reduce(0.0) { $0 + abs(Double($1.0) - Double($1.1)) } / Double(x.count)
     }
 
+    /// 앞 장면의 한 점 둘레에 있던 것이 뒤 장면의 어디로 갔는지 찾는다. 움직이는 것을 누를 때 쓴다.
+    /// off 는 찾은 자리가 앞 장면의 모습과 얼마나 다른지(0~255), rest 는 다른 자리들의 평균 다름,
+    /// detail 은 찾는 그림 안의 밝기가 얼마나 고르지 않은지다. 밋밋한 그림은 어디에나 맞으므로 믿지 않는다.
+    static func follow(_ old: CGImage, _ now: CGImage, from p: CGPoint, within: CGRect, half: CGFloat = 16) -> (point: CGPoint, off: Double, rest: Double, detail: Double)? {
+        let whole = CGRect(x: 0, y: 0, width: now.width, height: now.height)
+        let area = within.intersection(whole).integral
+        let patch = CGRect(x: p.x - half, y: p.y - half, width: half * 2, height: half * 2)
+        guard patch.intersection(CGRect(x: 0, y: 0, width: old.width, height: old.height)) == patch,
+              area.width > patch.width * 2, area.height > patch.height * 2 else { return nil }
+        // 반으로 줄여서 견준다. 빠르고, 깃털 같은 잔 움직임에 덜 흔들린다.
+        let (tw, th) = (Int(patch.width / 2), Int(patch.height / 2))
+        let (aw, ah) = (Int(area.width / 2), Int(area.height / 2))
+        guard let t = map(old, patch, tw, th), let a = map(now, area, aw, ah) else { return nil }
+        var best = Int.max, at = (0, 0), sum = 0, count = 0
+        t.withUnsafeBufferPointer { t in
+            a.withUnsafeBufferPointer { a in
+                for y in 0...(ah - th) {
+                    for x in 0...(aw - tw) {
+                        var d = 0
+                        for j in 0..<th {
+                            let row = (y + j) * aw + x, mine = j * tw
+                            for i in 0..<tw { d += abs(Int(a[row + i]) - Int(t[mine + i])) }
+                            if d >= best, (x + y) % 7 != 0 { break }
+                        }
+                        if d < best { best = d; at = (x, y) }
+                        if (x + y) % 7 == 0 { sum += d; count += 1 }
+                    }
+                }
+            }
+        }
+        guard best < Int.max, count > 0 else { return nil }
+        let n = Double(tw * th)
+        let mean = t.reduce(0) { $0 + Int($1) } / t.count
+        let detail = Double(t.reduce(0) { $0 + abs(Int($1) - mean) }) / n
+        return (CGPoint(x: area.minX + CGFloat(at.0 * 2) + half, y: area.minY + CGFloat(at.1 * 2) + half), Double(best) / n, Double(sum) / Double(count) / n, detail)
+    }
+
+    /// 찾은 것이 같은 것이라고 믿을 만한가. 그림 안의 무늬에 견주어 충분히 닮았고, 다른 자리들보다 뚜렷이 나아야 한다.
+    static func trusts(_ hit: (point: CGPoint, off: Double, rest: Double, detail: Double)) -> Bool {
+        hit.detail >= 8 && hit.off <= hit.detail * 0.45 && hit.off <= hit.rest * 0.4
+    }
+
+    private static func map(_ image: CGImage, _ area: CGRect, _ w: Int, _ h: Int) -> [UInt8]? {
+        guard w > 0, h > 0, let part = image.cropping(to: area) else { return nil }
+        var bytes = [UInt8](repeating: 0, count: w * h)
+        let ok = bytes.withUnsafeMutableBytes { raw -> Bool in
+            guard let c = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+                                    space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+            c.interpolationQuality = .low
+            c.draw(part, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        return ok ? bytes : nil
+    }
+
     private static func gray(_ image: CGImage, _ area: CGRect) -> [UInt8]? {
         guard let part = image.cropping(to: area) else { return nil }
         let side = 20
