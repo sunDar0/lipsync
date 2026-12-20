@@ -51,6 +51,8 @@ final class Reflex: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
     }
 
     let display: Display
+    /// 모델이 쓰는 좌표 1이 몇 포인트인지. 기록 그림의 눈금을 모델의 좌표로 적는 데 쓴다.
+    var unit: CGFloat = 1
     /// 찍는 범위. 모니터 안의 자리(포인트). 규칙의 자리는 모두 이 안에 있어야 한다.
     let view: CGRect
     private var rules: [Rule] = []
@@ -230,7 +232,8 @@ final class Reflex: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
             for e in Self.spread(events.filter { $0.thumb != nil && $0.user != nil }, 10) { picked.append((e.thumb!, String(format: "%.1f초 · 사용자가 %@ 누름", e.t, e.user!), nil)) }
             let seen = events.filter { $0.thumb != nil && rules.indices.contains($0.rule) && rules[$0.rule].watches }
             let acted = events.filter { $0.thumb != nil && rules.indices.contains($0.rule) && !rules[$0.rule].watches }
-            for e in Self.spread(seen, 3) {
+            // 누르는 규칙이 없으면 지켜본 것이 전부이니 더 많이 넣는다.
+            for e in Self.spread(seen, acted.isEmpty ? 5 : 3) {
                 if let b = e.earlier { picked.append((b, String(format: "%.1f초 · 규칙 %d 달라지기 %.1f초 전", b.t, e.rule + 1, e.t - b.t), e.area)) }
                 picked.append((e.thumb!, String(format: "%.1f초 · 규칙 %d 달라지기 직전", e.thumb!.t, e.rule + 1), e.area))
             }
@@ -241,7 +244,8 @@ final class Reflex: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
         }
         guard !cells.isEmpty, source.w > 0 else { return nil }
         let columns = cells.count > 8 ? 3 : cells.count > 1 ? 2 : 1, rows = (cells.count + columns - 1) / columns
-        let gap = 4, label = 22
+        // 칸마다 위에 설명 한 줄과 가로 눈금 한 줄을 둔다.
+        let gap = 4, label = 34
         // 칸이 많으면 칸을 줄여 그림 전체의 크기를 지킨다.
         let size = (w: columns == 3 ? source.w * 2 / 3 : source.w, h: columns == 3 ? source.h * 2 / 3 : source.h)
         let width = columns * size.w + (columns - 1) * gap, height = rows * (size.h + label) + (rows - 1) * gap
@@ -263,10 +267,29 @@ final class Reflex: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
             }
             if let hit = cell.2 { box(hit, CGColor(red: 1, green: 0.9, blue: 0, alpha: 1), 2) }
             else { for (i, r) in rects.enumerated() { box(r, names[i] ? CGColor(red: 0.3, green: 0.9, blue: 1, alpha: 0.9) : CGColor(red: 1, green: 1, blue: 1, alpha: 0.8), 1) } }
-            let text = NSAttributedString(string: cell.1, attributes: [.font: NSFont.boldSystemFont(ofSize: 14), .foregroundColor: NSColor.white])
+            // 세로는 칸이 낮아 눈금을 그릴 자리가 없으니, 맨 위와 맨 아래의 좌표를 글로 적는다.
+            let span = String(format: " · 세로 %.0f~%.0f", view.minY / unit, view.maxY / unit)
+            let text = NSAttributedString(string: cell.1 + span, attributes: [.font: NSFont.boldSystemFont(ofSize: 13), .foregroundColor: NSColor.white])
             let line = CTLineCreateWithAttributedString(text)
-            ctx.textPosition = CGPoint(x: x + 6, y: y + CGFloat(size.h) + 6)
+            ctx.textPosition = CGPoint(x: x + 6, y: y + CGFloat(size.h) + 17)
             CTLineDraw(line, ctx)
+            // 눈금: 모델이 쓰는 좌표 그대로다. 거리와 자리를 수치로 읽을 수 있다.
+            let across = view.width / unit
+            let step = [10, 20, 50, 100, 200, 500, 1000].first { CGFloat($0) / across * CGFloat(size.w) >= 56 } ?? 1000
+            func mark(_ v: Int, _ at: CGPoint) {
+                let t = CTLineCreateWithAttributedString(NSAttributedString(string: "\(v)", attributes: [.font: NSFont.systemFont(ofSize: 9), .foregroundColor: NSColor(white: 0.75, alpha: 1)]))
+                ctx.textPosition = at
+                CTLineDraw(t, ctx)
+            }
+            ctx.setStrokeColor(CGColor(gray: 0.75, alpha: 1))
+            ctx.setLineWidth(1)
+            var v = Int((view.minX / unit / CGFloat(step)).rounded(.up)) * step
+            while CGFloat(v) * unit <= view.maxX {
+                let px = x + (CGFloat(v) * unit - view.minX) * kx
+                ctx.stroke(CGRect(x: px, y: y + CGFloat(size.h), width: 0, height: 4))
+                if px + 24 < x + CGFloat(size.w) { mark(v, CGPoint(x: px + 2, y: y + CGFloat(size.h) + 4)) }
+                v += step
+            }
         }
         return ctx.makeImage()
     }

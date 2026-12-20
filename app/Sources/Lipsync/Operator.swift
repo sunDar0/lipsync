@@ -590,6 +590,7 @@ final class Operator {
         guard running == nil, showFilm == nil else { return }
         let display = frontDisplay()
         let r = Reflex(display: display, view: reflexView(display).integral, idle: 1800)
+        r.unit = display.pointsPerPixel
         r.set([], still: nil)
         guard (try? await r.start()) != nil else { return }
         showFilm = r
@@ -668,6 +669,13 @@ final class Operator {
     private func savedReflexes(_ app: String) -> [String: [String: Any]] {
         guard let data = try? Data(contentsOf: Self.reflexFile(app)), let all = try? JSONSerialization.jsonObject(with: data) as? [String: [String: Any]] else { return [:] }
         return all
+    }
+
+    /// 저장한 규칙의 비율이 기대는 범위: 앞 창. 확대해 보고 있어도 창을 쓴다.
+    private func windowView(_ display: Display) -> CGRect {
+        let bounds = CGRect(origin: .zero, size: display.bounds.size)
+        if let w = frontWindow()?.frame, Display.holding(w) == display { return w.offsetBy(dx: -display.bounds.minX, dy: -display.bounds.minY).intersection(bounds) }
+        return bounds
     }
 
     /// 기록에 남길 범위: 앞 창. 모니터 안의 자리(포인트).
@@ -771,7 +779,7 @@ final class Operator {
                 throw Failure("'\(name)' 이라는 저장된 규칙이 없다. 저장된 규칙은 지금 앞에 있는 프로그램(\(app))의 것만 찾는다. 여기에 저장된 것: " + (all.isEmpty ? "없음. 다른 프로그램의 규칙이면 그 프로그램을 앞에 둔 뒤에 부른다" : all.keys.sorted().joined(separator: ", ")))
             }
             try await ready()
-            let v = reflexView(display), o = display.bounds.origin
+            let v = windowView(display), o = display.bounds.origin
             func nums(_ a: Any?) -> [CGFloat] { (a as? [NSNumber] ?? []).map { CGFloat($0.doubleValue) } }
             rules = []
             keyNames = []
@@ -822,7 +830,8 @@ final class Operator {
             try await ready()
             let bounds = CGRect(origin: .zero, size: display.bounds.size)
             // 규칙의 자리는 모두 기록 범위 안에 들어야 한다.
-            var view = reflexView(display)
+            // 기록할 범위를 따로 주면 그곳만 크게 남긴다.
+            var view = rect(raw["view"]) ?? reflexView(display)
             for r in rules { view = view.union(r.area) }
             if let s = still { view = view.union(s.area) }
             view = view.intersection(bounds).integral
@@ -831,6 +840,7 @@ final class Operator {
             } else {
                 await stopReflex("새 규칙으로 바꿈")
                 let r = Reflex(display: display, view: view, idle: 45)
+                r.unit = k
                 r.set(rules, still: still)
                 try await r.start()
                 running = r
@@ -839,7 +849,10 @@ final class Operator {
             let o = display.bounds.origin
             func hex(_ c: (UInt8, UInt8, UInt8)) -> String { String(format: "#%02X%02X%02X", c.2, c.1, c.0) }
             reflexSaved = loaded != nil
+            // 비율은 기록 범위가 아니라 창을 기준으로 적는다. 불러올 때도 창에 맞춰 편다.
+            let window = windowView(display)
             reflexSpec = rules.enumerated().map { i, r in
+                let view = window
                 var s: [String: Any] = [
                     "region": [(r.area.minX - view.minX) / view.width, (r.area.minY - view.minY) / view.height, r.area.width / view.width, r.area.height / view.height],
                     "when": r.mode == .color ? "color" : r.mode == .change ? "change" : "object",

@@ -72,6 +72,13 @@ export const whole = () => [
 /** 이 일에서 계획 담당이 아직 한 번도 계획을 내지 않았는지. */
 let pendingSince = 0
 const pending = () => pendingSince > 0 && Date.now() - pendingSince < 60_000
+let asked = 0
+/** 첫 계획이 아직 없는 채로 제때 누르는 일을 시작하려 할 때, 이 일에서 한 번만 참이다. 시작하기 전에 한 번 더 따져 보게 하는 데 쓴다. */
+export const firstRun = () => {
+  if (!pending() || asked === epoch) return false
+  asked = epoch
+  return true
+}
 
 /** 비서에게 조작할 때마다 보이는 것. */
 export const forOperator = () => pending()

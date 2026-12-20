@@ -35,6 +35,7 @@ export const lastSaid = () => said
 /** 이번 차례가 사용자의 말 없이 앱이 시킨 것인지. */
 export const isRepeat = () => repeating
 export const planText = () => planner.forOperator()
+export const firstRun = () => planner.firstRun()
 /** 비서가 계획에 없는 할 것을 화면에서 보았다. 계획 담당에게 넘긴다. */
 export function sawMore(items: string[]) {
   seen = [...seen, ...items].slice(-20)
