@@ -819,6 +819,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc func toggleListening() {
+        // 점검 실행: 주변 소리가 시험에 섞이지 않게 듣지 않고 돌릴 수 있다. 시킬 말은 --do 와 LIPSYNC_PROBE_THEN 으로만 들어온다.
+        if probe != nil, ProcessInfo.processInfo.environment["LIPSYNC_PROBE_DEAF"] != nil, !ears.listening { return }
         Task {
             if ears.listening {
                 await ears.stop()

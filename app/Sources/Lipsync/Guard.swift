@@ -2,8 +2,9 @@ import Foundation
 
 /// 되돌리기 어려운 동작인지 모델의 판단과 별개로 앱이 확인한다.
 enum Guard {
+    /// 파일로 내보내기는 이 맥 안에 파일을 만드는 일이라 "보내기"에서 뺀다.
     private static let words = try! NSRegularExpression(
-        pattern: "보내기|전송|발송|삭제|휴지통 비우기|결제|구매|주문하기|송금|이체|게시|올리기|발행|제출|탈퇴|초기화"
+        pattern: "(?<!내)보내기|전송|발송|삭제|휴지통 비우기|결제|구매|주문하기|송금|이체|게시|올리기|발행|제출|탈퇴|초기화"
             + #"|\b(send|delete|erase|purchase|buy|pay|checkout|place order|post|publish|submit|empty trash|discard)\b"#,
         options: [.caseInsensitive])
     /// 현금 가격. 게임 안의 재화는 화폐 기호가 없다.
