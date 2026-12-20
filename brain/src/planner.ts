@@ -41,6 +41,7 @@ const file = (app: string) => join(folder, `${app.normalize('NFC').toLowerCase()
 export function start(app: string, keep: boolean) {
   journal = empty()
   epoch++
+  pendingSince = Date.now()
   if (!keep) return
   try {
     const saved = JSON.parse(readFileSync(file(app), 'utf8')) as Partial<Journal> & { at?: string }
@@ -68,8 +69,14 @@ export const whole = () => [
   journal.later.length && `다음에 할 것:\n${list(journal.later)}`,
 ].filter(Boolean).join('\n')
 
+/** 이 일에서 계획 담당이 아직 한 번도 계획을 내지 않았는지. */
+let pendingSince = 0
+const pending = () => pendingSince > 0 && Date.now() - pendingSince < 60_000
+
 /** 비서에게 조작할 때마다 보이는 것. */
-export const forOperator = () => journal.now.length || journal.word || journal.preparing ? [
+export const forOperator = () => pending()
+  ? '[계획 담당이 이 일의 첫 계획을 아직 내지 않았다. 곧 온다. 그때까지 열고 보고 읽는 것은 하되, 값을 치르거나 되돌릴 수 없거나 정해진 기회를 쓰는 조작은 계획이 온 뒤에 한다]'
+  : journal.now.length || journal.word || journal.preparing ? [
   '[계획 담당이 정리한 것. 화면을 본 것은 당신이니, 화면과 어긋나면 화면을 믿고 seen 에 적는다]',
   journal.preparing && '계획 담당이 아직 준비 중이다. 본 작업은 준비가 끝난 뒤에 시작한다. 지금은 아래에 적힌 것만 한다.',
   journal.now.length && `지금 할 것(맨 위부터):\n${list(journal.now)}`,
@@ -122,6 +129,7 @@ const makeDesk = (app: () => string, keep: () => boolean) => createSdkMcpServer(
         if (quiet === true && keep()) {
           return { content: [{ type: 'text' as const, text: '계속하는 일이라 계획을 그만둘 수 없다. 도중에 들어온 말은 계획에 반영하고, 사용자가 처음 시킨 목표를 위한 계획을 이어서 plan 으로 적는다.' }], isError: true }
         }
+        pendingSince = 0
         journal = { done, now, later, word: word ?? '', quiet: quiet === true, preparing: preparing === true && quiet !== true, again: again_sec ?? 30 }
         changed = true
         console.error(`계획 담당: ${journal.quiet ? '계획할 것 없음' : `${journal.preparing ? '준비 중, ' : ''}지금 ${now.length}가지, 다음 ${later.length}가지, ${journal.again}초 뒤 다시${word ? `, 말: ${word}` : ''}\n${list(now)}`}`)
@@ -146,7 +154,12 @@ export async function pass(facts: string, app: () => string, keep: () => boolean
     ...(r.image ? [{ type: 'image' as const, source: { type: 'base64' as const, media_type: 'image/jpeg' as const, data: r.image } }] : []),
     { type: 'text' as const, text: `[현재 화면] ${r.text}\n\n${facts}\n\n[지금 일지]\n${whole() || '(아직 없음)'}` },
   ]
-  await me.ask(content, 240)
+  try {
+    await me.ask(content, 240)
+  } finally {
+    // 계획을 냈든 낼 것이 없다고 했든, 한 번 돌았으면 더 기다리게 하지 않는다.
+    if (passEpoch === epoch) pendingSince = 0
+  }
   return changed
 }
 
