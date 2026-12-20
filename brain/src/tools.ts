@@ -390,10 +390,11 @@ export const makeMacServer = () => createSdkMcpServer({
         })).max(12).default([]),
         remove: z.array(z.number().int()).max(80).default([]).describe('틀렸거나 합친 줄의 번호'),
         fresh: z.boolean().optional().describe('지금 앞에 있지 않은 프로그램의 노트를 처음 만들 때만 켠다'),
+        stash: z.object({ title: z.string().min(2).max(80), lines: z.array(z.number().int()).min(1).max(30) }).optional().describe(notes.STASH_HELP),
       },
-      async ({ app, add, remove, fresh }) =>
+      async ({ app, add, remove, fresh, stash }) =>
         local(() => {
-          const text = notes.learn(app, add, remove, fresh === true || notes.sameName(app, work.front()))
+          const text = notes.learn(app, add, remove, fresh === true || notes.sameName(app, work.front()), stash)
           work.record(`노트에 적음(${app}): ${add.map((a) => a.text).join(' / ').slice(0, 200)}`)
           send({ t: 'step', text: `배운 것을 적었어요: ${app}` })
           return text

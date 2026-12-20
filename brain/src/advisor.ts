@@ -93,12 +93,13 @@ export const learnTool = () =>
         add: z.array(z.object({ kind: z.enum(notes.KINDS).describe(notes.KIND_HELP), text: z.string().min(2).max(240).describe(notes.TEXT_HELP) })).max(12).default([]),
         remove: z.array(z.number().int()).max(80).default([]).describe('틀렸거나 합친 줄의 번호'),
         fresh: z.boolean().optional().describe('지금 앞에 있지 않은 프로그램의 노트를 처음 만들 때만 켠다'),
+        stash: z.object({ title: z.string().min(2).max(80), lines: z.array(z.number().int()).min(1).max(30) }).optional().describe(notes.STASH_HELP),
       },
-      async ({ app, add, remove, fresh }) => {
+      async ({ app, add, remove, fresh, stash }) => {
         try {
           // 같은 프로그램의 노트가 이름이 달라 둘로 갈리지 않게, 앞에 있는 프로그램은 앱이 아는 이름으로 적는다.
           const name = app ?? front
-          const text = notes.learn(name, add, remove, fresh === true || notes.sameName(name, front))
+          const text = notes.learn(name, add, remove, fresh === true || notes.sameName(name, front), stash)
           send({ t: 'step', text: `배운 것을 적었어요: ${name}` })
           return { content: [{ type: 'text' as const, text }] }
         } catch (e) {

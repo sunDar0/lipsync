@@ -98,6 +98,19 @@ export function save(draft: Draft, replaces?: string): Guide {
   return guide
 }
 
+/** 노트에서 넘친 줄을 글자 그대로 옮겨 둔다. 같은 제목이 있으면 뒤에 잇는다. */
+export function keepAside(app: string, title: string, lines: string[]): Guide {
+  const name = line(app), head = line(title)
+  const old = all().find((o) => o.app === name && o.title === head)
+  if (!old && all().length >= MAX_GUIDES) throw new Error('사용법이 너무 많아 옮기지 못했다. 이미 있는 제목에 이어 옮긴다.')
+  const steps = [...(old?.steps ?? []), ...lines.map(line).filter((l) => l && !old?.steps.includes(l))]
+  const guide: Guide = old
+    ? { ...old, steps, updated: today() }
+    : { app: name, title: head, steps, caution: '', source: '', id: createHash('sha256').update(`${name}\n${head}\n${Date.now()}`).digest('hex').slice(0, 8), updated: today(), worked: 0, failed: 0 }
+  write(guide)
+  return guide
+}
+
 export function report(id: string, worked: boolean): string {
   const g = find(id)
   if (!g) throw new Error(`사용법 ${id} 이(가) 없다.`)
