@@ -3,6 +3,7 @@ import { HEED, IGNORE, SYSTEM_PROMPT } from './prompt.ts'
 import * as advisor from './advisor.ts'
 import { index, reflexes } from './guides.ts'
 import * as history from './history.ts'
+import * as listener from './listener.ts'
 import * as notes from './notes.ts'
 import * as outgoing from './outgoing.ts'
 import { makeMacServer, startTurn, whenForgotten } from './tools.ts'
@@ -393,10 +394,46 @@ let afterHalt: (() => void)[] = []
 /** 비서가 아직 받아들였는지 무시했는지 드러내지 않은 말들. */
 let heardOpen: { uid: number; during: boolean }[] = []
 
-function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow, halted = false, uid?: number) {
+/** 듣는 담당에게 물어 놓고 답을 기다리는 말의 수. */
+let judging = 0
+
+/**
+ * gate: 마이크로 들은 말이라 듣는 담당이 먼저 가려야 하면 'ask', 이미 비서에게 한 말로 가렸으면 'heeded',
+ * 가리지 않았거나 가리지 못해 비서가 직접 가리면 'none'.
+ */
+function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow, halted = false, uid?: number, gate: 'ask' | 'heeded' | 'none' = 'none') {
   // 인수인계를 쓰는 동안 들어온 말은 새 대화에서 받는다.
   if (handing) {
-    afterHandoff.push(() => onUser(text, screen, fromApp, follow, halted, uid))
+    afterHandoff.push(() => onUser(text, screen, fromApp, follow, halted, uid, gate))
+    return
+  }
+  // 마이크로 들은 말은 비서에게 넘기기 전에 듣는 담당이 가린다. 멈추라는 말은 기다리지 않고 바로 넘긴다.
+  if (gate === 'ask' && !fromApp && !halted && uid !== undefined && listener.enabled) {
+    judging++
+    const heard = {
+      text,
+      working: unanswered > 0,
+      doing: saids.join(' / ') || (todos.keeping()?.what ?? ''),
+      todos: todos.text(),
+      lastAnswer: answers.at(-1) ?? recent.at(-1)?.answer ?? '',
+      before: follow && { text: follow.before, after: follow.after },
+    }
+    void listener.judge(heard).catch(() => null).then((verdict) => {
+      judging--
+      if (verdict === false) {
+        console.error(`들은 말 ${uid}: 무시함`)
+        send({ t: 'heard', uid, heeded: false })
+        // 앱은 말을 넘기며 일하는 중으로 바꿔 두었다. 하던 일도, 가리는 중인 다른 말도 없으면 쉬는 것으로 되돌린다.
+        if (unanswered === 0 && judging === 0 && !handing && !halting) send({ t: 'idle' })
+        return
+      }
+      if (verdict === true) {
+        // 앱이 하던 조작을 멈추고 이 말을 기다리게, 비서에게 넘기기 전에 먼저 알린다.
+        console.error(`들은 말 ${uid}: 받아들임`)
+        send({ t: 'heard', uid, heeded: true })
+      }
+      onUser(text, screen, fromApp, follow, halted, uid, verdict ? 'heeded' : 'none')
+    })
     return
   }
   // 멈추기 전에 예약해 둔 "이어서 하기"가 뒤늦게 오면 버린다. 사용자가 직접 시킨 말이 오면 멈춤은 풀린다.
@@ -408,13 +445,13 @@ function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow,
     session.interrupt().catch((e) => console.error('중단 실패:', e))
   }
   if (halting) {
-    afterHalt.push(() => onUser(text, screen, fromApp, follow, halted, uid))
+    afterHalt.push(() => onUser(text, screen, fromApp, follow, halted, uid, gate))
     return
   }
   send({ t: 'busy' })
   const during = unanswered > 0 && saids.length > 0
   unanswered++
-  if (uid !== undefined && !fromApp) heardOpen.push({ uid, during: during && !halted })
+  if (uid !== undefined && !fromApp && gate !== 'heeded') heardOpen.push({ uid, during: during && !halted })
   if (screen.image) images++
   const guides = index()
   // 바뀌었을 때만 다시 알려 준다.
@@ -435,7 +472,7 @@ function onUser(text: string, screen: Screen, fromApp: boolean, follow?: Follow,
   const label = fromApp ? '앱이 보낸 소식' : halted ? '사용자가 말해서 앱이 조작을 멈췄다' : during ? '하던 일 도중에 들어온 사용자의 말' : '사용자의 말'
   // 말이 끊겨 들어왔는지는 사실만 알려 주고 비서가 정한다.
   // 하던 일 도중의 말은 대꾸 없이 일만 이어 가면 받아들였는지 알 수 없다.
-  const aside = during && !fromApp && !halted ? `\n(당신에게 한 말이 아니면 ${IGNORE}, 당신에게 한 말이면 ${HEED} 이라고 먼저 한 번 쓴다. 그러고 나서 하던 일을 잇거나 그 말대로 한다.)` : ''
+  const aside = gate === 'heeded' ? '\n(듣는 담당이 당신에게 한 말로 가렸다.)' : during && !fromApp && !halted ? `\n(당신에게 한 말이 아니면 ${IGNORE}, 당신에게 한 말이면 ${HEED} 이라고 먼저 한 번 쓴다. 그러고 나서 하던 일을 잇거나 그 말대로 한다.)` : ''
   const gap = !fromApp && follow ? `\n(바로 앞에 들은 말: "${follow.before}". 그 말이 끝나고 ${follow.after.toFixed(1)}초 뒤에 이 말이 시작됐다.)` : ''
   const body = `${carryOver}${done}${known}${have}${lessons}${saved}${plan}[지금] ${new Date().toLocaleString('sv-SE')}\n\n[${label}]\n${text}${gap}${aside}\n\n[현재 화면]\n${screen.text}`
   carryOver = ''
@@ -474,9 +511,10 @@ work.whenReturned(() => {
 })
 open()
 advisor.warm()
+listener.warm()
 listen((m) => {
   switch (m.t) {
-    case 'user': return onUser(m.text, m.screen, m.fromApp === true, m.follow, m.halted === true, m.uid)
+    case 'user': return onUser(m.text, m.screen, m.fromApp === true, m.follow, m.halted === true, m.uid, m.spoken === true ? 'ask' : 'none')
     case 'judge':
       void work.approval(m.what, m.text).then((ok) => send({ t: 'judged', ok, text: m.text }), () => send({ t: 'judged', ok: null, text: m.text }))
       return

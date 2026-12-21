@@ -11,7 +11,8 @@ export interface Place { app: string; window: string; document: string }
 export interface Follow { before: string; after: number }
 
 export type FromApp =
-  | { t: 'user'; text: string; screen: Screen; fromApp?: boolean; follow?: Follow; halted?: boolean; uid?: number }
+  /** spoken 은 마이크로 들은 말이다. 글로 입력한 말과 달리 비서에게 한 말이 아닐 수 있다. */
+  | { t: 'user'; text: string; screen: Screen; fromApp?: boolean; follow?: Follow; halted?: boolean; uid?: number; spoken?: boolean }
   | { t: 'judge'; text: string; what: string }
   | { t: 'result'; id: number; text: string; image?: string; film?: string; error?: boolean; place?: Place }
   | { t: 'forget' }

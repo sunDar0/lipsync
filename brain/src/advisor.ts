@@ -121,7 +121,21 @@ function childEnv(): Record<string, string | undefined> {
 }
 
 /** 깊이 생각하는 역할 하나. 저마다 제 대화를 갖고, 한 번에 하나씩만 묻는다. */
-export function role(name: string, systemPrompt: string, servers: () => Record<string, ReturnType<typeof createSdkMcpServer>>, allowed: string[]) {
+export interface RoleOptions {
+  /** 비우면 감독과 같은 모델을 쓴다. */
+  model?: string
+  /** null 이면 생각 깊이를 정하지 않고 모델의 기본값을 쓴다. */
+  effort?: (typeof DEPTH)[number] | null
+  /** 이만큼 물으면 새 대화로 바꾼다. */
+  maxAsks?: number
+  /** 웹을 찾아보지 못하게 한다. 글만 보고 바로 답하는 역할에 쓴다. */
+  noWeb?: boolean
+  /** 대화를 바꿀 때가 되면 다음 물음을 기다리지 않고 미리 새로 연다. 답이 빨라야 하는 역할에 쓴다. */
+  eager?: boolean
+}
+
+export function role(name: string, systemPrompt: string, servers: () => Record<string, ReturnType<typeof createSdkMcpServer>>, allowed: string[], opts: RoleOptions = {}) {
+const maxAsks = opts.maxAsks ?? MAX_ASKS
 let talk: Talk | null = null
 let line: Promise<unknown> = Promise.resolve()
 
@@ -131,14 +145,14 @@ function open(): Talk {
   const session = query({
     prompt: mine.inbox,
     options: {
-      model: MODEL,
-      effort: EFFORT,
+      model: opts.model ?? MODEL,
+      ...(opts.effort === null ? {} : { effort: opts.effort ?? EFFORT }),
       systemPrompt,
-      tools: ['WebSearch', 'WebFetch'],
-      hooks: webHooks,
+      tools: opts.noWeb ? [] : ['WebSearch', 'WebFetch'],
+      hooks: opts.noWeb ? {} : webHooks,
       mcpServers: servers(),
       strictMcpConfig: true,
-      allowedTools: [...allowed, 'WebSearch', 'WebFetch'],
+      allowedTools: opts.noWeb ? allowed : [...allowed, 'WebSearch', 'WebFetch'],
       maxTurns: 30,
       permissionMode: 'dontAsk',
       settingSources: [],
@@ -180,7 +194,7 @@ function warm() {
 function ask(content: Block[], limitSec: number): Promise<string> {
   const run = async () => {
     let mine = talk
-    if (!mine || mine.asks >= MAX_ASKS) {
+    if (!mine || mine.asks >= maxAsks) {
       mine?.inbox.close()
       mine = open()
     }
@@ -192,7 +206,13 @@ function ask(content: Block[], limitSec: number): Promise<string> {
     const late = new Promise<string>((resolve) => (timer = setTimeout(() => resolve('\0'), limitSec * 1000)))
     const text = await Promise.race([answer, late])
     clearTimeout(timer)
-    if (text !== '\0') return text
+    if (text !== '\0') {
+      if (opts.eager && here.asks >= maxAsks && talk === here) {
+        here.inbox.close()
+        open()
+      }
+      return text
+    }
     // 늦어진 감독은 버리고 다음에 새로 연다.
     console.error(`${name}이 ${limitSec}초 안에 답하지 못함`)
     here.waiting = null

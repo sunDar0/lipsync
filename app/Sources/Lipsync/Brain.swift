@@ -178,8 +178,10 @@ final class Brain {
         p?.terminate()
     }
 
-    func user(_ text: String, screen: [String: Any], fromApp: Bool, before: String? = nil, rest: TimeInterval? = nil, halted: Bool = false, uid: Int? = nil) {
+    func user(_ text: String, screen: [String: Any], fromApp: Bool, before: String? = nil, rest: TimeInterval? = nil, halted: Bool = false, uid: Int? = nil, spoken: Bool = false) {
         var m: [String: Any] = ["t": "user", "text": text, "screen": screen, "fromApp": fromApp]
+        // 마이크로 들은 말은 두뇌의 듣는 담당이 먼저 가린다.
+        if spoken { m["spoken"] = true }
         if let uid { m["uid"] = uid }
         if let before, let rest { m["follow"] = ["before": before, "after": rest] }
         if halted { m["halted"] = true }

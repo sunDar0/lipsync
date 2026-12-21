@@ -450,14 +450,17 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let stopped = halted
         halted = false
-        askClaude(text, before: before, rest: rest, halted: stopped)
+        askClaude(text, before: before, rest: rest, halted: stopped, spoken: spoken)
     }
 
     private var lastHeard: String?
 
     private var lingering: Task<Void, Never>?
 
-    private func askClaude(_ text: String, fromApp: Bool = false, before: String? = nil, rest: TimeInterval? = nil, halted: Bool = false) {
+    /// 마이크로 들었고 아직 비서에게 한 말인지 가려지지 않은 말들.
+    private var unjudged: Set<Int> = []
+
+    private func askClaude(_ text: String, fromApp: Bool = false, before: String? = nil, rest: TimeInterval? = nil, halted: Bool = false, spoken: Bool = false) {
         if fromApp, probeTimeUp { resumedAfterStop += 1; probe?.log("정지 뒤에 앱이 스스로 일을 다시 시킴: \(text.prefix(60))") }
         guard brain.running else {
             setBusy(false)
@@ -466,9 +469,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         askedAt = Date()
         if !fromApp { asked = text }
-        op.voiceCount += 1
         heardCount += 1
         let uid = heardCount
+        // 마이크로 들은 말은 주변 소리일 수 있다. 두뇌가 비서에게 한 말로 가렸을 때에야 새 말로 세어, 그 전에는 하던 조작과 빠른 규칙을 끊지 않는다.
+        // 멈추라는 말과 글로 넣은 말, 앱이 보낸 소식은 바로 센다. 끊길 조작이 없을 때도 바로 센다.
+        let gated = spoken && !fromApp && !halted
+        if gated, busy || op.realtime { unjudged.insert(uid) } else { op.voiceCount += 1 }
         if fromApp { voice.clear() } else { voice.mark(uid) }
         model.step = ""
         lastError = ""
@@ -483,7 +489,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if fresh { await op.remember() }
                 var screen: [String: Any] = ["text": o.text]
                 screen["image"] = o.image
-                brain.user(text, screen: screen, fromApp: fromApp, before: before, rest: rest, halted: halted, uid: fromApp ? nil : uid)
+                brain.user(text, screen: screen, fromApp: fromApp, before: before, rest: rest, halted: halted, uid: fromApp ? nil : uid, spoken: gated)
                 probe?.log("Claude 에 보냄" + sinceVoice)
             } catch {
                 show(error.localizedDescription)
@@ -575,6 +581,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             dues[id]?.cancel()
             dues[id] = nil
         case .heard(let uid, let heeded):
+            probe?.log("들은 말 \(uid): " + (heeded ? "받아들임" : "무시함"))
+            if unjudged.remove(uid) != nil, heeded { op.voiceCount += 1 }
             voice.verdict(uid, heeded: heeded)
         case .permitted(let ok):
             permit?.resume(returning: ok)
