@@ -474,6 +474,17 @@ struct SettingsView: View {
                     ProgressView(value: Double(min(model.voice.asked, model.voice.need)), total: Double(max(model.voice.need, 1)))
                     hint("일을 시킨 횟수가 차면 가장 많이 시킨 목소리를 주인으로 정합니다. 그 전에는 누구의 말이든 듣습니다.")
                 }
+                if let n = model.voice.enrolled {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("아래 문장을 평소 말하듯 소리 내어 읽어 주세요. (\(n + 1) / \(Voice.sentences.count))").font(.callout)
+                        Text(Voice.sentences[min(n, Voice.sentences.count - 1)]).font(.title3).bold()
+                        if !model.voice.enrollNote.isEmpty { Text(model.voice.enrollNote).font(.callout).foregroundStyle(.orange) }
+                    }
+                    Button("등록 그만두기") { model.onVoice("enroll-cancel"); model.reload() }
+                } else {
+                    Button("내 목소리 지금 등록하기") { model.onVoice("enroll"); model.reloadSoon() }
+                    hint(model.voice.enrollNote.isEmpty ? "문장 세 개를 읽으면 바로 주인 목소리로 정합니다. 여러 사람이 말하는 곳에서 쓸 때 좋습니다. 등록하지 않아도 쓰는 동안 저절로 익힙니다." : model.voice.enrollNote)
+                }
                 HStack {
                     Button("처음부터 다시 익히기") { model.onVoice("relearn"); model.reload() }
                     if model.voice.mode == "off" {

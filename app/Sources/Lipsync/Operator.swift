@@ -376,6 +376,9 @@ final class Operator {
 
     func release() { heldUntil = .distantPast }
 
+    /// 빠른 규칙이 돌고 있어 때를 맞춰 조작하는 중인지.
+    var realtime: Bool { running.map { $0.ended == nil } ?? false }
+
     private func listenFirst() async throws {
         guard heldUntil > Date() else { return }
         trace("말씀을 듣느라 손을 멈춤")

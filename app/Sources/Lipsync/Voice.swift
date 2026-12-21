@@ -37,8 +37,16 @@ final class Voice {
     private var passed: (text: String, print: [Float])?
     /// 다른 목소리라 넘긴 최근 말들. 설정 창에서 보고 내 목소리라고 바로잡을 수 있다. 파일로 남기지 않는다.
     private(set) var skipped: [(text: String, print: [Float])] = []
-    struct Summary: Equatable { let mode: String, asked: Int, need: Int, ready: Bool }
-    var summary: Summary { Summary(mode: state.mode, asked: state.groups.reduce(0) { $0 + $1.asked }, need: Self.need, ready: diarizer != nil) }
+    struct Summary: Equatable {
+        let mode: String, asked: Int, need: Int, ready: Bool
+        /// 직접 등록하는 중이면 지금까지 받은 문장 수. 아니면 nil.
+        var enrolled: Int? = nil
+        var enrollNote = ""
+    }
+    var summary: Summary {
+        Summary(mode: state.mode, asked: state.groups.reduce(0) { $0 + $1.asked }, need: Self.need, ready: diarizer != nil,
+                enrolled: enrolling ? taken.count : nil, enrollNote: enrollNote)
+    }
     var onDecided: (String) -> Void = { _ in }
     var onLog: (String) -> Void = { _ in }
 
@@ -107,6 +115,68 @@ final class Voice {
         }
         onLog("목소리 \(state.groups.count)가지, 지금 말은 \((pending ?? -1) + 1)번")
         save()
+        return true
+    }
+
+    enum Who { case owner, other, tooShort, undecided }
+    private var glance: (at: Date, who: Who) = (.distantPast, .undecided)
+
+    /// 말이 끝나기 전에, 지금 들리는 소리가 주인 목소리인지 미리 가린다.
+    /// 주인이 정해지지 않았으면 undecided, 소리가 모자라 아직 가릴 수 없으면 tooShort.
+    func glance(_ samples: [Float]) -> Who {
+        guard state.mode == "locked", let owner = state.owner, let diarizer else { return .undecided }
+        // 말하는 내내 여러 번 불린다. 방금 가린 것은 잠깐 그대로 쓴다.
+        if Date().timeIntervalSince(glance.at) < 0.4 { return glance.who }
+        var who = Who.tooShort
+        if Double(samples.count) / 16000 >= Self.shortest, let print = try? diarizer.extractSpeakerEmbedding(from: samples), diarizer.validateEmbedding(print) {
+            who = Self.distance(owner, print) < Self.limit ? .owner : .other
+        }
+        glance = (Date(), who)
+        return who
+    }
+
+    // MARK: - 직접 등록
+
+    /// 문장 몇 개를 읽어 주인 목소리를 바로 정한다.
+    static let sentences = ["오늘 할 일을 하나씩 정리해서 알려 줘.", "화면에 보이는 창을 왼쪽으로 옮겨 줘.", "방금 연 문서를 저장하고 닫아 줘."]
+    private var taken: [[Float]] = []
+    private var enrollUntil = Date.distantPast
+    private var enrollNote = ""
+    var enrolling: Bool { enrollUntil > Date() }
+
+    func enroll(_ on: Bool) {
+        taken = []
+        enrollNote = on && diarizer == nil ? "목소리 구분 모델이 아직 준비되지 않았습니다." : ""
+        enrollUntil = on && diarizer != nil ? Date().addingTimeInterval(90) : .distantPast
+    }
+
+    /// 등록 중에 들은 말 하나. 끝났으면 true.
+    func enroll(_ samples: [Float]) -> Bool {
+        guard enrolling, let diarizer else { return false }
+        let seconds = Double(samples.count) / 16000
+        guard seconds >= 1.5, let print = try? diarizer.extractSpeakerEmbedding(from: samples), diarizer.validateEmbedding(print) else {
+            enrollNote = "너무 짧게 들렸습니다. 문장을 끝까지 읽어 주세요."
+            return false
+        }
+        if let first = taken.first, Self.distance(first, print) > 0.4 {
+            enrollNote = "앞 문장과 다른 목소리로 들렸습니다. 같은 문장을 다시 읽어 주세요."
+            return false
+        }
+        taken.append(print)
+        enrollNote = ""
+        enrollUntil = Date().addingTimeInterval(90)
+        onLog("목소리 등록 \(taken.count)/\(Self.sentences.count)")
+        guard taken.count >= Self.sentences.count else { return false }
+        let owner = taken.enumerated().dropFirst().reduce(taken[0]) { Self.blend($0, $1.element, 1 / Float($1.offset + 1)) }
+        state = State(mode: "locked", owner: owner, groups: [])
+        sent = [:]
+        passed = nil
+        skipped = []
+        taken = []
+        enrollUntil = .distantPast
+        glance = (.distantPast, .undecided)
+        save()
+        onLog("목소리 등록으로 주인 정함")
         return true
     }
 

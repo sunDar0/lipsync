@@ -1,3 +1,4 @@
+import AVFoundation
 import AppKit
 import SwiftUI
 
@@ -27,6 +28,66 @@ if let path = value("--transcribe") {
         do { try await ears.play(file: URL(filePath: path)); exit(0) } catch { print(error.localizedDescription); exit(1) }
     }
     app.run()
+} else if arguments.first == "--voice-check", arguments.count >= 5 {
+    // 점검: 앞의 소리 파일 세 개로 목소리를 등록하고, 나머지 파일이 주인 목소리로 들리는지와 가리는 데 걸린 시간을 적는다.
+    Task { @MainActor in
+        func samples(_ path: String) throws -> [Float] {
+            let f = try AVAudioFile(forReading: URL(filePath: path))
+            let to = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)!
+            guard let src = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: AVAudioFrameCount(f.length)),
+                  let dst = AVAudioPCMBuffer(pcmFormat: to, frameCapacity: AVAudioFrameCount(Double(f.length) * 16000 / f.processingFormat.sampleRate) + 1024),
+                  let conv = AVAudioConverter(from: f.processingFormat, to: to) else { return [] }
+            try f.read(into: src)
+            var fed = false
+            conv.convert(to: dst, error: nil) { _, status in
+                if fed { status.pointee = .endOfStream; return nil }
+                fed = true; status.pointee = .haveData; return src
+            }
+            return Array(UnsafeBufferPointer(start: dst.floatChannelData![0], count: Int(dst.frameLength)))
+        }
+        let voice = Voice()
+        voice.onLog = { print("  \($0)") }
+        voice.start()
+        for _ in 0..<600 where !voice.summary.ready { try? await Task.sleep(for: .milliseconds(100)) }
+        guard voice.summary.ready else { print("목소리 구분 모델 준비 안 됨"); exit(1) }
+        let files = Array(arguments.dropFirst())
+        voice.enroll(true)
+        do {
+            for f in files.prefix(3) {
+                let done = voice.enroll(try samples(f))
+                print("등록 \(URL(filePath: f).lastPathComponent): 끝남 \(done), 받은 문장 \(voice.summary.enrolled.map(String.init) ?? "-"), 안내 '\(voice.summary.enrollNote)', 상태 \(voice.summary.mode)")
+            }
+            for f in files.dropFirst(3) {
+                let all = try samples(f)
+                // 말이 시작되고 1.5초까지만 들은 것으로 미리 가린다.
+                let head = Array(all.prefix(24000))
+                let t = Date()
+                let who = voice.glance(head)
+                let took = Date().timeIntervalSince(t) * 1000
+                try? await Task.sleep(for: .milliseconds(450))
+                print("\(URL(filePath: f).lastPathComponent): 미리 가림 \(who) (\(String(format: "%.0f", took))ms), 다 듣고 받아들임 \(voice.accepts(all, text: "시험"))")
+            }
+            // 같은 파일을 마이크처럼 실제 속도로 흘려 넣어, 말이 시작되고 얼마 만에 누구 목소리인지 가리는지 본다.
+            let ears = Ears()
+            for f in files.dropFirst(3) {
+                var began: Date?, first: (Double, Voice.Who)?, verdicts: [String] = []
+                let started = Date()
+                ears.onPartial = { _ in
+                    let b = began ?? Date()
+                    began = b
+                    let who = voice.glance(ears.recent(min(3, Date().timeIntervalSince(b) + 0.5)))
+                    verdicts.append("\(who)")
+                    if first == nil, who == .owner || who == .other { first = (Date().timeIntervalSince(started), who) }
+                }
+                ears.onUtterance = { _, _ in began = nil }
+                try await ears.play(file: URL(filePath: f))
+                let hold = verdicts.filter { $0 == "owner" || $0 == "undecided" }.count
+                print("흘려 넣기 \(URL(filePath: f).lastPathComponent): 처음 가린 때 \(first.map { String(format: "%.1f초에 \($0.1)", $0.0) } ?? "가리지 못함"), 손을 멈추게 한 횟수 \(hold) / 들린 조각 \(verdicts.count) [\(verdicts.joined(separator: " "))]")
+            }
+        } catch { print("실패: \(error.localizedDescription)"); exit(1) }
+        exit(0)
+    }
+    RunLoop.main.run()
 } else if let path = value("--mic-test") {
     // 소리 파일을 스피커로 틀고, 마이크에 얼마나 남는지 소리 제거 전후로 비교한다. 녹음은 남기지 않는다.
     Task { @MainActor in

@@ -195,7 +195,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         m.onHotKey = { [weak self] in self?.bindHotKey() ?? false }
         m.onSpeaks = { [weak self] on in self?.speaks = on }
         m.onFilter = { [weak self] on in if on != self?.filtersSpeakers { self?.toggleEcho() } }
-        m.onVoice = { [weak self] action in _ = self?.voice.handle(["action": action]) }
+        m.onVoice = { [weak self] action in
+            guard let self else { return }
+            switch action {
+            case "enroll": self.enroll(true)
+            case "enroll-cancel": self.enroll(false)
+            default: _ = self.voice.handle(["action": action])
+            }
+        }
         m.onAdopt = { [weak self] i in self?.voice.adopt(i) }
         m.onUnveil = { [weak self, weak m] v in
             Task {
@@ -295,6 +302,15 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ears.onPartial = { [weak self] t in self?.partial(t) }
         ears.onUtterance = { [weak self] t, rest in
             guard let self else { return }
+            self.speechBegan = nil
+            // 목소리를 등록하는 중이면 읽은 문장을 일로 받지 않는다.
+            if self.voice.enrolling {
+                if self.voice.enroll(self.ears.lastClip) { self.enrollDone() }
+                self.model.heard = ""
+                self.settings?.model.reload()
+                self.op.release()
+                return
+            }
             // 주인 목소리가 정해졌으면 다른 사람의 말은 Claude 에게 넘기지 않는다.
             guard self.voice.accepts(self.ears.lastClip, text: t) else {
                 self.probe?.log("다른 목소리라 넘김: \(t)")
@@ -348,10 +364,46 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 try? await Task.sleep(for: .seconds(4))
                 if !Task.isCancelled, halted { utterance(text, spoken: true) }
             }
-        } else if busy, answer == nil {
+        } else if busy, answer == nil, mayBeForMe() {
             // 무슨 말인지 알 때까지 손을 잠깐 멈춘다.
             op.hold()
         }
+    }
+
+    /// 목소리를 등록하느라 듣기를 켰는지. 끝나면 되돌린다.
+    private var enrollTurnedOn = false
+
+    private func enroll(_ on: Bool) {
+        voice.enroll(on)
+        if on, voice.enrolling, !ears.listening {
+            enrollTurnedOn = true
+            toggleListening()
+        } else if !on {
+            enrollDone()
+        }
+    }
+
+    private func enrollDone() {
+        if enrollTurnedOn, ears.listening { toggleListening() }
+        enrollTurnedOn = false
+    }
+
+    /// 이 마디의 말이 들리기 시작한 때.
+    private var speechBegan: Date?
+
+    /// 일하는 중에 들리는 말이 나에게 하는 말일 수 있어 손을 멈출 만한지.
+    /// 때를 맞춰 조작하는 중이면 멈추지 않고, 주인 목소리가 정해졌으면 그 목소리일 때만 멈춘다.
+    private func mayBeForMe() -> Bool {
+        let began = speechBegan ?? Date()
+        speechBegan = began
+        if op.realtime {
+            probe?.log("빠른 규칙이 도는 중이라 말소리에 손을 멈추지 않음")
+            return false
+        }
+        // 인식된 글은 소리보다 조금 늦게 온다. 그만큼 앞에서부터 본다.
+        let who = voice.glance(ears.recent(min(3, Date().timeIntervalSince(began) + 0.5)))
+        if who == .other { probe?.log("다른 목소리로 들려 손을 멈추지 않음") }
+        return who == .owner || who == .undecided
     }
 
     /// 멈추라는 말이 들리면 손부터 멈춘다. 무엇을 그만두라는 뜻인지는 Claude 가 정한다.
@@ -484,6 +536,16 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let probe else { return }
             probe.log("두뇌 준비됨")
             if let audio = probe.audio { play(audio, probe) } else { utterance(probe.text) }
+            // 점검: 일하는 도중에 소리 파일을 마이크처럼 들려준다. "초|파일;초|파일" 꼴.
+            for part in (ProcessInfo.processInfo.environment["LIPSYNC_PROBE_NOISE"] ?? "").split(separator: ";") {
+                let pair = part.split(separator: "|", maxSplits: 1).map(String.init)
+                guard pair.count == 2, let at = Double(pair[0]) else { continue }
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(at))
+                    self?.probe?.log("도중에 들려주는 소리: \(URL(filePath: pair[1]).lastPathComponent)")
+                    do { try await self?.ears.play(file: URL(filePath: pair[1])) } catch { self?.probe?.log("소리 재생 실패: \(error.localizedDescription)") }
+                }
+            }
             // 점검: 일하는 도중에 말을 더 넣는다. "초|말;초|말" 꼴.
             for part in (ProcessInfo.processInfo.environment["LIPSYNC_PROBE_THEN"] ?? "").split(separator: ";") {
                 let pair = part.split(separator: "|", maxSplits: 1).map(String.init)
