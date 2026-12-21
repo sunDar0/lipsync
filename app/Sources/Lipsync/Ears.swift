@@ -12,6 +12,8 @@ final class Ears {
     /// 앱이 말하는 동안 자기 목소리를 듣지 않도록 막는다.
     var muted = false { didSet { feeder?.muted = muted } }
     private(set) var listening = false
+    /// start() 가 마이크와 받아쓰기를 여는 중이다. 모델을 내려받으면 오래 걸릴 수 있다.
+    private var starting = false
     /// 상태 바의 파형.
     let wave = Wave()
 
@@ -36,7 +38,11 @@ final class Ears {
     func recent(_ seconds: Double) -> [Float] { feeder?.clip(from: Date().addingTimeInterval(-seconds), to: Date()) ?? [] }
 
     func start() async throws {
-        guard !listening else { return }
+        // 켜는 중에 또 불리면 둘 다 탭을 달려다 두 번째가 Objective-C 예외를 낸다(nullptr == Tap()).
+        // 그 예외가 난 직후 MainActor.assumeIsolated 를 부르는 곳에서 앱이 죽었다.
+        guard !listening, !starting else { return }
+        starting = true
+        defer { starting = false }
         guard await AVCaptureDevice.requestAccess(for: .audio) else {
             throw Failure("마이크 권한이 꺼져 있습니다. 시스템 설정의 마이크 목록에서 Lipsync 를 켜 주세요.", fix: .mic)
         }
