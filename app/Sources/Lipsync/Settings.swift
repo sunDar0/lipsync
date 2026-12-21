@@ -272,13 +272,27 @@ struct SettingsView: View {
     private let accent = Color(red: 0.93, green: 0.25, blue: 0.62)
 
     var body: some View {
-        TabView(selection: $model.tab) {
-            general.tabItem { Label("일반", systemImage: "gearshape") }.tag(0)
-            claude.tabItem { Label("Claude", systemImage: "sparkles") }.tag(1)
-            listening.tabItem { Label("듣기와 말하기", systemImage: "waveform") }.tag(2)
-            safety.tabItem { Label("안전과 사생활", systemImage: "lock.shield") }.tag(3)
-            memory.tabItem { Label("일과 기억", systemImage: "calendar") }.tag(4)
-            doctor.tabItem { Label("점검", systemImage: "stethoscope") }.tag(5)
+        // TabView 를 쓰지 않는다. macOS 26.1 에서 한 번 본 탭으로 돌아가면 접근성 갱신이 순환에 빠져
+        // "AttributeGraph: cycle detected" 를 끝없이 찍으며 앱이 멈춘다.
+        // 고른 탭 하나만 그리면 생기지 않는다.
+        VStack(spacing: 0) {
+            Picker("설정 항목", selection: $model.tab) {
+                Text("일반").tag(0)
+                Text("Claude").tag(1)
+                Text("듣기와 말하기").tag(2)
+                Text("안전과 사생활").tag(3)
+                Text("일과 기억").tag(4)
+                Text("점검").tag(5)
+            }
+            .pickerStyle(.segmented).labelsHidden().padding(10)
+            switch model.tab {
+            case 0: general
+            case 1: claude
+            case 2: listening
+            case 3: safety
+            case 4: memory
+            default: doctor
+            }
         }
         .frame(width: 720, height: 700)
         .scrollDisabled(true)
